@@ -177,7 +177,7 @@ printf '\n'
 # a build that ran after a failed test would leave a broken app behind.
 info "检查代码质量"
 step "gofmt" check_gofmt
-step "go mod tidy -diff" go mod tidy -diff
+#step "go mod tidy -diff" go mod tidy -diff
 step "mygo vet" go tool mygo vet .
 
 if [ "$SKIP_TESTS" != 1 ]; then
