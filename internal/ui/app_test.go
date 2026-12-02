@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -570,7 +571,7 @@ func TestAssignTagsToResourceThroughDetail(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.tester.Frame()
-	h.app.TagDraft = "重要 待读"
+	h.app.TagDraft = []string{"重要", "待读"}
 	h.clickFrame(t, "保存")
 	if len(h.app.DetailTags) != 2 {
 		t.Fatalf("标签没有分配：%+v", h.app.DetailTags)
@@ -584,10 +585,138 @@ func TestAssignTagsToResourceThroughDetail(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.tester.Frame()
-	h.app.TagDraft = ""
+	h.app.TagDraft = nil
 	h.clickFrame(t, "保存")
 	if len(h.app.DetailTags) != 0 {
 		t.Fatalf("清空标签没有生效：%+v", h.app.DetailTags)
+	}
+}
+
+func TestTagDialogPicksExistingTagsWithoutTyping(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	for _, name := range []string{"工作", "读书 笔记"} {
+		if _, _, err := h.app.Library.CreateTag(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := h.writeFile(t, "快捷标签.txt")
+	h.app.Choose = func(domain.Type) (string, error) { return path, nil }
+	h.addFromMenu(t, "文件…")
+	waitIdle(t, h)
+	if err := h.tester.Click("分配标签…"); err != nil {
+		t.Fatal(err)
+	}
+	h.tester.Frame()
+	if !h.tester.HasText("已有标签") {
+		t.Fatalf("对话框没有列出已有标签：%q", h.tester.Texts())
+	}
+
+	// One click adds an existing tag, and a second one takes it out again.
+	if err := h.tester.Click("添加标签 工作"); err != nil {
+		t.Fatal(err)
+	}
+	h.tester.Frame()
+	if !slices.Equal(h.app.TagDraft, []string{"工作"}) {
+		t.Fatalf("点选后草稿为 %q", h.app.TagDraft)
+	}
+	if err := h.tester.Click("移除标签 工作"); err != nil {
+		t.Fatal(err)
+	}
+	h.tester.Frame()
+	if !slices.Equal(h.app.TagDraft, []string{}) {
+		t.Fatalf("再次点选后草稿为 %q", h.app.TagDraft)
+	}
+
+	// A tag whose name has a space stays one tag instead of being split.
+	if err := h.tester.Click("添加标签 读书 笔记"); err != nil {
+		t.Fatal(err)
+	}
+	h.tester.Frame()
+	if !slices.Equal(h.app.TagDraft, []string{"读书 笔记"}) {
+		t.Fatalf("带空格的标签被拆开了：%q", h.app.TagDraft)
+	}
+	h.clickFrame(t, "保存")
+	if len(h.app.DetailTags) != 1 || h.app.DetailTags[0].Name != "读书 笔记" {
+		t.Fatalf("快捷选择没有保存：%+v", h.app.DetailTags)
+	}
+}
+
+func TestTagDialogSuggestsExistingTagsAndKeepsTypedText(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	for _, name := range []string{"资料", "资料库"} {
+		if _, _, err := h.app.Library.CreateTag(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := h.writeFile(t, "标签建议.txt")
+	h.app.Choose = func(domain.Type) (string, error) { return path, nil }
+	h.addFromMenu(t, "文件…")
+	waitIdle(t, h)
+	if err := h.tester.Click("分配标签…"); err != nil {
+		t.Fatal(err)
+	}
+	h.tester.Frame()
+
+	// Typing narrows the suggestions to the tags that exist, and the popup
+	// is a list of options rather than the quick picks.
+	if err := h.tester.Click("标签"); err != nil {
+		t.Fatal(err)
+	}
+	h.tester.Type("资料库")
+	if _, ok := findAccess(h.tester, goui.RoleListItem, "资料库"); !ok {
+		t.Fatalf("输入没有给出标签建议：%v", h.tester.AccessAll())
+	}
+	if _, ok := findAccess(h.tester, goui.RoleListItem, "资料"); ok {
+		t.Fatalf("建议没有按输入筛选：%v", h.tester.AccessAll())
+	}
+	h.tester.Key(0, goui.KeyDown)
+	h.tester.Key(0, goui.KeyEnter)
+	h.tester.Frame()
+	if !slices.Equal(h.app.TagDraft, []string{"资料库"}) {
+		t.Fatalf("选择建议后草稿为 %q", h.app.TagDraft)
+	}
+
+	// A name typed but not yet turned into a tag is still saved, even while
+	// the suggestion popup is open.
+	h.tester.Type("资")
+	h.tester.Frame()
+	if h.app.TagQuery != "资" {
+		t.Fatalf("输入中的文本为 %q", h.app.TagQuery)
+	}
+	h.clickFrame(t, "保存")
+	names := map[string]bool{}
+	for _, tag := range h.app.DetailTags {
+		names[tag.Name] = true
+	}
+	if !names["资料库"] || !names["资"] {
+		t.Fatalf("保存结果 %+v", h.app.DetailTags)
+	}
+}
+
+func TestTagSuggestionsPreferNamesStartingWithTheQuery(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	for _, name := range []string{"工作", "库房", "资料", "资料库"} {
+		if _, _, err := h.app.Library.CreateTag(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.app.Reload()
+	waitIdle(t, h)
+
+	h.app.TagQuery = "库"
+	if got, want := h.app.tagSuggestions(), []string{"库房", "资料库"}; !slices.Equal(got, want) {
+		t.Errorf("前缀匹配应排在包含匹配前：%q", got)
+	}
+	h.app.TagQuery = "资料库"
+	if got, want := h.app.tagSuggestions(), []string{"资料库"}; !slices.Equal(got, want) {
+		t.Errorf("完整名称只应匹配自身：%q", got)
+	}
+	h.app.TagQuery = ""
+	if got := h.app.tagSuggestions(); len(got) != 4 {
+		t.Errorf("空输入应给出全部标签：%q", got)
 	}
 }
 

@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/wyl001/larder/internal/domain"
@@ -12,14 +13,14 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func (a *App) dialogs(c *ui.Context) {
+func (a *App) dialogs(c *ui.Context, t themeTokens) {
 	a.urlDialog(c)
 	a.dataDialog(c)
 	a.editDialog(c)
 	a.collectionDialog(c)
 	a.tagDialog(c)
 	a.assignDialog(c)
-	a.tagDialogForResource(c)
+	a.tagDialogForResource(c, t)
 	a.moveCollectionDialog(c)
 }
 
@@ -251,33 +252,125 @@ func (a *App) OpenRenameCollection(collection domain.Collection) {
 	a.EditingCollection = true
 }
 
-// tagDialogForResource edits a resource's tags as space-separated names. The
-// service creates any name that does not exist yet, so a new label can be
-// typed here instead of being created in the navigation first.
-func (a *App) tagDialogForResource(c *ui.Context) {
+// tagDialogForResource edits a resource's tags. The token field suggests the
+// tags that already exist as the user types and accepts a new name on Enter;
+// below it every existing tag is one click away, which is the quickest path
+// when its name is not worth typing again. The service creates any name that
+// does not exist yet.
+func (a *App) tagDialogForResource(c *ui.Context, t themeTokens) {
 	ui.Modal(c, &a.AssigningTags, func() {
-		ui.Text(c, "分配标签").Bold()
-		submitted := ui.TextInput(c, &a.TagDraft).Label("标签（用空格分隔）").AutoFocus().Submitted()
-		ui.Text(c, "输入新名称会创建标签；留空则清除全部标签").TextColor(c.Theme().TextMuted).FontSize(12)
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if ui.Button(c, "取消").Clicked() {
-				a.AssigningTags = false
-			}
-			if save := ui.PrimaryButton(c, "保存").Clicked(); save || submitted {
-				a.saveResourceTags()
+		// The width is fixed so that a long tag list wraps inside the dialog
+		// instead of widening it toward the window's edge.
+		ui.Column(c).Width(420).Gap(10).Children(func() {
+			ui.Text(c, "分配标签").Bold()
+			ui.TokenField(c, &a.TagDraft, a.tagSuggestions()).Label("标签").
+				Placeholder("输入新标签，回车添加").Query(&a.TagQuery).AutoFocus()
+			ui.Text(c, "点击已有标签快速添加或移除；输入新名称会创建标签；留空则清除全部标签").
+				TextColor(t.Theme.TextMuted).FontSize(12)
+			a.quickTagPicks(c, t)
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, "取消").Clicked() {
+					a.AssigningTags = false
+				}
+				if ui.PrimaryButton(c, "保存").Clicked() {
+					a.saveResourceTags()
+				}
+			})
+		})
+	})
+}
+
+// quickTagPicks lists the existing tags as toggles, so assigning or removing
+// one needs no typing. The label names the action rather than the state, so
+// the click that changes it is the one assistive technology announces.
+func (a *App) quickTagPicks(c *ui.Context, t themeTokens) {
+	if len(a.Tags) == 0 {
+		ui.Text(c, "还没有标签，输入名称即可新建").TextColor(t.TextFaint).FontSize(11)
+		return
+	}
+	ui.Text(c, "已有标签").FontSize(11).FontWeight(600).TextColor(t.Theme.TextMuted)
+	ui.Scroll(c).MaxHeight(120).Children(func() {
+		ui.Row(c).Gap(6).Wrap().Children(func() {
+			for _, tag := range a.Tags {
+				selected := slices.Contains(a.TagDraft, tag.Name)
+				label := "添加标签 " + tag.Name
+				if selected {
+					label = "移除标签 " + tag.Name
+				}
+				b := ui.ButtonBase(c).Label(label).Padding(3, 8).Radius(7).Gap(4)
+				if selected {
+					b.Background(t.AccentSoft).Border(1, t.Theme.Accent.Alpha(0.45))
+				} else {
+					b.Background(t.Chip)
+					if b.Hovered() {
+						b.Background(t.Theme.SurfaceHover)
+					}
+				}
+				b.Children(func() {
+					if selected {
+						ui.Icon(c, icon("check")).Size(11, 11).TextColor(t.Theme.Accent)
+					}
+					text := ui.Text(c, tag.Name).FontSize(11).SingleLine()
+					if selected {
+						text.TextColor(t.Theme.Accent)
+					} else {
+						text.TextColor(t.Theme.TextMuted)
+					}
+				})
+				if b.Clicked() {
+					a.toggleTagDraft(tag.Name)
+				}
 			}
 		})
 	})
 }
 
+// toggleTagDraft adds or removes one existing tag in the dialog's selection.
+func (a *App) toggleTagDraft(name string) {
+	if at := slices.Index(a.TagDraft, name); at >= 0 {
+		a.TagDraft = slices.Delete(a.TagDraft, at, at+1)
+		return
+	}
+	a.TagDraft = append(a.TagDraft, name)
+}
+
+// tagSuggestions is what the token field offers while the user types: the
+// existing tags whose names start with the text, before those containing it.
+// Query makes the field show suggestions exactly as given, so the narrowing
+// happens here rather than in the field.
+func (a *App) tagSuggestions() []string {
+	var starts, contains []string
+	q := strings.ToLower(strings.TrimSpace(a.TagQuery))
+	for _, tag := range a.Tags {
+		switch l := strings.ToLower(tag.Name); {
+		case q == "" || strings.HasPrefix(l, q):
+			starts = append(starts, tag.Name)
+		case strings.Contains(l, q):
+			contains = append(contains, tag.Name)
+		}
+	}
+	if q == "" {
+		return starts
+	}
+	return append(starts, contains...)
+}
+
 func (a *App) saveResourceTags() {
-	resourceID, names := a.chosenID(), strings.Fields(a.TagDraft)
-	library := a.Library
+	resourceID, library := a.chosenID(), a.Library
+	// Save what is selected plus a name typed but not yet turned into a tag,
+	// so leaving the field with Enter to do does not discard it. The service
+	// trims and deduplicates, which also covers an unfinished name that is
+	// already selected.
+	names := slices.Clone(a.TagDraft)
+	if pending := strings.TrimSpace(a.TagQuery); pending != "" {
+		names = append(names, pending)
+	}
 	if a.start(Task{Label: "更新标签", Run: func(ctx context.Context) error {
 		_, err := library.SetResourceTags(ctx, resourceID, names)
 		return err
 	}}) {
 		a.AssigningTags = false
+		a.TagDraft, a.TagQuery = nil, ""
 	}
 }
 

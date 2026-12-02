@@ -103,7 +103,8 @@ func (a *App) inspector(c *ui.Context, t themeTokens) {
 				}
 			})
 			if b := ui.Button(c, "分配标签…").Disabled(a.Busy).Clicked(); b {
-				a.TagDraft = joinTagNames(a.DetailTags)
+				a.TagDraft = tagNameList(a.DetailTags)
+				a.TagQuery = ""
 				a.AssigningTags = true
 			}
 
@@ -162,12 +163,12 @@ func emptyPlaceholder(value, empty string) string {
 	return value
 }
 
-// joinTagNames renders the tags of a resource as the text the tag dialog
-// edits: space-separated names, which is also how the detail shows them.
-func joinTagNames(tags []domain.Tag) string {
+// tagNameList is what the tag dialog starts from: the resource's tag names,
+// each one whole even when the name contains spaces.
+func tagNameList(tags []domain.Tag) []string {
 	names := make([]string, 0, len(tags))
 	for _, tag := range tags {
 		names = append(names, tag.Name)
 	}
-	return strings.Join(names, " ")
+	return names
 }

@@ -160,11 +160,16 @@ type App struct {
 	TagTarget            string
 	AssigningCollections bool
 	AssigningTags        bool
-	TagDraft             string
-	MovingCollection     bool
-	MoveTarget           string
-	MoveParent           string
-	MoveMessage          string
+	// TagDraft is the tag assignment dialog's selection, and TagQuery the
+	// text still being typed there. Keeping them apart lets a quick pick keep
+	// a name with spaces whole, while an unfinished name is committed by Save
+	// instead of being lost.
+	TagDraft         []string
+	TagQuery         string
+	MovingCollection bool
+	MoveTarget       string
+	MoveParent       string
+	MoveMessage      string
 
 	// Data management: the dialog, the restore confirmation, and the message
 	// the last maintenance task reported. Restoring bool keeps the alert the
@@ -273,7 +278,7 @@ func (a *App) View(c *ui.Context) {
 		switch {
 		case a.LoadError != nil:
 			a.errorPane(c, t)
-			a.dialogs(c)
+			a.dialogs(c, t)
 		case !a.Ready:
 			ui.Column(c).Fill().Center().Gap(10).Children(func() {
 				ui.Spinner(c)
@@ -287,7 +292,7 @@ func (a *App) View(c *ui.Context) {
 					a.inspector(c, t)
 				}
 			})
-			a.dialogs(c)
+			a.dialogs(c, t)
 		}
 	})
 	a.noteSearchFrame(c)
