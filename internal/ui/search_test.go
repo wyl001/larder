@@ -64,7 +64,7 @@ func TestSearchNarrowsListAndEmptyState(t *testing.T) {
 
 	// Clearing the filters returns the whole library.
 	h.clickFrame(t, "清除筛选")
-	if len(h.app.Items) != 2 || h.app.Keyword != "" || h.app.Query.Keyword != "" {
+	if len(h.app.Items) != 2 || h.app.Keyword.Peek() != "" || h.app.Query.Keyword != "" {
 		t.Fatalf("清除筛选后列表不正确：%+v", h.app.Items)
 	}
 }
@@ -93,8 +93,8 @@ func TestSearchKeywordCombinesWithNavigationFilter(t *testing.T) {
 	if len(h.app.Items) != 1 || h.app.Items[0].ID != inside {
 		t.Fatalf("关键词加集合的结果不正确：%+v", h.app.Items)
 	}
-	if h.app.Keyword != "会议" {
-		t.Errorf("切换集合清掉了关键词：%q", h.app.Keyword)
+	if h.app.Keyword.Peek() != "会议" {
+		t.Errorf("切换集合清掉了关键词：%q", h.app.Keyword.Peek())
 	}
 	_ = outside
 }
@@ -106,10 +106,10 @@ func TestSearchWaitsForTheTypingPause(t *testing.T) {
 	waitIdle(t, h)
 	// Type one character and look at the window before the pause is over: no
 	// query may have started, or every keystroke would read the library.
-	h.app.Keyword = "停"
+	h.app.Keyword.Set("停")
 	h.tester.Frame()
 	h.queue.drain()
-	if h.app.Searching {
+	if h.app.Searching.Peek() {
 		t.Fatal("停顿结束前就开始了查询")
 	}
 	if h.app.Query.Keyword != "" {
@@ -119,7 +119,7 @@ func TestSearchWaitsForTheTypingPause(t *testing.T) {
 	// start two queries either.
 	h.tester.Advance(queryPause / 2)
 	h.queue.drain()
-	if h.app.Searching {
+	if h.app.Searching.Peek() {
 		t.Fatalf("停顿未满 %v 就开始了查询", queryPause)
 	}
 	h.tester.Advance(queryPause)
@@ -151,14 +151,14 @@ func TestSearchTypingPauseIgnoresResultOfOlderKeyword(t *testing.T) {
 	}()
 	<-started
 
-	h.app.Keyword = "甲"
+	h.app.Keyword.Set("甲")
 	h.app.startSearch()
-	h.app.Keyword = "不存在的词"
+	h.app.Keyword.Set("不存在的词")
 	h.app.startSearch()
 	close(release)
 
 	waitIdle(t, h)
-	if h.app.Searching {
+	if h.app.Searching.Peek() {
 		t.Fatal("搜索没有结束")
 	}
 	if h.app.Query.Keyword != "不存在的词" {
@@ -169,8 +169,8 @@ func TestSearchTypingPauseIgnoresResultOfOlderKeyword(t *testing.T) {
 	if len(h.app.Items) != 0 {
 		t.Fatalf("旧关键词的结果覆盖了新查询：%+v", h.app.Items)
 	}
-	if h.app.SearchError != "" {
-		t.Errorf("取消旧查询被当成失败：%q", h.app.SearchError)
+	if h.app.SearchError.Peek() != "" {
+		t.Errorf("取消旧查询被当成失败：%q", h.app.SearchError.Peek())
 	}
 }
 
@@ -219,11 +219,11 @@ func TestSearchFailureKeepsShownRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.typeSearch(t, "保留")
-	if h.app.SearchError == "" {
+	if h.app.SearchError.Peek() == "" {
 		t.Fatalf("搜索失败没有提示：%+v", h.app)
 	}
-	if !strings.Contains(h.app.SearchError, "搜索失败") {
-		t.Errorf("失败提示不明确：%q", h.app.SearchError)
+	if !strings.Contains(h.app.SearchError.Peek(), "搜索失败") {
+		t.Errorf("失败提示不明确：%q", h.app.SearchError.Peek())
 	}
 	// The rows read before the failure stay on screen, and the stale cursor
 	// of that page is not offered for a query that failed.
@@ -242,7 +242,7 @@ func TestSearchResultsNotPublishedAfterClose(t *testing.T) {
 	waitIdle(t, h)
 	live := false
 	h.app.Live = func() bool { return live }
-	h.app.Keyword = "不存在的词"
+	h.app.Keyword.Set("不存在的词")
 	h.app.startSearch()
 	time.Sleep(30 * time.Millisecond)
 	h.queue.drain()
@@ -276,7 +276,7 @@ func TestFilterSelectorsAndNavigationShareOneQuery(t *testing.T) {
 		t.Fatalf("关键词加类型筛选结果不正确：%+v", h.app.Items)
 	}
 	h.clickFrame(t, "文件")
-	if h.app.Query.Type != domain.TypeFile || h.app.Keyword != "样品" {
+	if h.app.Query.Type != domain.TypeFile || h.app.Keyword.Peek() != "样品" {
 		t.Fatalf("导航没有保留关键词或类型：%+v", h.app.Query)
 	}
 
@@ -358,10 +358,10 @@ func TestRenamingChosenTagKeepsTheFilter(t *testing.T) {
 	// The rename dialog must start from the tag's name, not from a collection
 	// lookup that knows nothing about tags.
 	h.chooseMenu(t, "标签操作", "重命名标签")
-	if h.app.TagName != "旧标签" {
-		t.Fatalf("重命名对话框的初始名称为 %q", h.app.TagName)
+	if h.app.TagName.Peek() != "旧标签" {
+		t.Fatalf("重命名对话框的初始名称为 %q", h.app.TagName.Peek())
 	}
-	h.app.TagName = "新标签"
+	h.app.TagName.Set("新标签")
 	h.clickFrame(t, "保存")
 	if h.app.Query.TagID == "" || h.app.Query.TagID != tagIDOf(h, "新标签") {
 		t.Fatalf("改名后筛选指向了别处：%+v", h.app.Query)
@@ -407,8 +407,8 @@ func TestLateDetailDoesNotOverrideNewerSelection(t *testing.T) {
 	close(release)
 	waitIdle(t, h)
 
-	if h.app.Chosen != second {
-		t.Fatalf("选中记录为 %q，预期 %q", h.app.Chosen, second)
+	if h.app.Chosen.Peek() != second {
+		t.Fatalf("选中记录为 %q，预期 %q", h.app.Chosen.Peek(), second)
 	}
 	if h.app.Detail == nil || h.app.Detail.ID != second {
 		t.Fatalf("详情被旧请求覆盖：%+v", h.app.Detail)
@@ -429,8 +429,8 @@ func TestSearchSelectionFollowsRecordAcrossFilters(t *testing.T) {
 	// A search that excludes the chosen record clears the selection instead
 	// of pointing the detail at another row.
 	h.typeSearch(t, "其他")
-	if h.app.Chosen != "" || h.app.Detail != nil {
-		t.Fatalf("筛选后仍保留范围外的选中：%q %+v", h.app.Chosen, h.app.Detail)
+	if h.app.Chosen.Peek() != "" || h.app.Detail != nil {
+		t.Fatalf("筛选后仍保留范围外的选中：%q %+v", h.app.Chosen.Peek(), h.app.Detail)
 	}
 }
 
@@ -453,7 +453,7 @@ func TestNavigationKeepsThePageInsteadOfFlashingSkeletons(t *testing.T) {
 	// between the click and the answer.
 	h.app.chooseType(domain.TypeVideo)
 	h.tester.Frame()
-	if !h.app.Searching {
+	if !h.app.Searching.Peek() {
 		t.Fatal("切换类型后应处于搜索中")
 	}
 	texts := h.tester.Texts()

@@ -10,34 +10,48 @@ import (
 	"github.com/wyl001/larder/internal/service"
 	"github.com/wyl001/larder/internal/store"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (a *App) dialogs(c *ui.Context, t themeTokens) {
-	a.urlDialog(c)
-	a.dataDialog(c)
-	a.editDialog(c)
-	a.collectionDialog(c)
-	a.tagDialog(c)
-	a.assignDialog(c)
-	a.tagDialogForResource(c, t)
-	a.moveCollectionDialog(c)
+var (
+	dialogTitleStyle = s.Of(s.FontSize(16), s.FontWeight(s.Bold))
+	dialogBodyStyle  = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	dialogRowStyle   = s.Of(s.Gap(8), s.Justify(s.End))
+	dialogStackStyle = s.Of(s.Gap(10))
+	quickPickStyle   = s.Of(s.Padding(3, 8), s.Radius(7), s.Gap(4), s.Background(palette.Chip), s.Hover(s.Background(s.Palette.SurfaceHover)))
+	quickPickOnStyle = s.Of(quickPickStyle, s.Background(palette.AccentSoft), s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.45)))
+	formHintStyle    = s.Of(s.FontSize(11), s.TextColor(palette.TextFaint))
+)
+
+func (a *App) dialogs() {
+	a.urlDialog()
+	a.dataDialog()
+	a.editDialog()
+	a.collectionDialog()
+	a.tagDialog()
+	a.assignDialog()
+	a.tagDialogForResource()
+	a.moveCollectionDialog()
 }
 
-func (a *App) urlDialog(c *ui.Context) {
-	ui.Modal(c, &a.AddingURL, func() {
-		ui.Text(c, "添加"+a.urlKind().String()).Bold()
-		submitted := ui.TextInput(c, &a.URLDraft).Label("网址").Placeholder("https://example.com").AutoFocus().Submitted()
-		if a.URLMessage != "" {
-			ui.Text(c, a.URLMessage).TextColor(c.Theme().TextMuted)
-		}
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if ui.Button(c, "取消").Clicked() {
-				a.AddingURL = false
-			}
-			if save := ui.PrimaryButton(c, "保存").Clicked(); save || submitted {
+func (a *App) urlDialog() {
+	ui.Dialog(a.AddingURL, func(panel ui.Element) {
+		panel.Label("添加" + a.urlKind().String())
+		ui.Text("添加" + a.urlKind().String()).Style(dialogTitleStyle)
+		url := ui.TextInput(a.URLDraft)
+		url.OnSubmit(func() { a.saveURL() })
+		url.Placeholder("https://example.com").Label("网址").AutoFocus()
+		ui.Show(func() bool { return a.URLMessage.Get() != "" }, func() {
+			ui.Text(a.URLMessage).Style(dialogBodyStyle)
+		})
+		ui.Row().Style(dialogRowStyle).Children(func() {
+			ui.Button("取消").OnClick(func() {
+				a.AddingURL.Set(false)
+			})
+			ui.PrimaryButton("保存").OnClick(func() {
 				a.saveURL()
-			}
+			})
 		})
 	})
 }
@@ -51,38 +65,42 @@ func (a *App) urlKind() domain.Type {
 	return domain.TypeURL
 }
 
-func (a *App) editDialog(c *ui.Context) {
-	ui.Modal(c, &a.Editing, func() {
-		ui.Text(c, "编辑收藏").Bold()
-		ui.TextInput(c, &a.EditName).Label("名称").AutoFocus()
-		ui.TextArea(c, &a.EditNote).Label("备注").Lines(2, 6)
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if ui.Button(c, "取消").Clicked() {
-				a.Editing = false
-			}
-			if ui.PrimaryButton(c, "保存").Clicked() {
+func (a *App) editDialog() {
+	ui.Dialog(a.Editing, func(panel ui.Element) {
+		panel.Label("编辑收藏")
+		ui.Text("编辑收藏").Style(dialogTitleStyle)
+		ui.TextInput(a.EditName).Label("名称").AutoFocus()
+		ui.TextArea(a.EditNote).Lines(2, 6).Label("备注")
+		ui.Row().Style(dialogRowStyle).Children(func() {
+			ui.Button("取消").OnClick(func() {
+				a.Editing.Set(false)
+			})
+			ui.PrimaryButton("保存").OnClick(func() {
 				a.edit()
-			}
+			})
 		})
 	})
 }
 
-func (a *App) collectionDialog(c *ui.Context) {
-	ui.Modal(c, &a.EditingCollection, func() {
+func (a *App) collectionDialog() {
+	ui.Dialog(a.EditingCollection, func(panel ui.Element) {
 		title := "新建集合"
 		if a.RenamingCollection {
 			title = "重命名集合"
 		}
-		ui.Text(c, title).Bold()
-		submitted := ui.TextInput(c, &a.CollectionName).Label("名称").AutoFocus().Submitted()
-		ui.Text(c, "父集合："+a.parentLabel()).TextColor(c.Theme().TextMuted).FontSize(12)
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if ui.Button(c, "取消").Clicked() {
-				a.EditingCollection = false
-			}
-			if save := ui.PrimaryButton(c, "保存").Clicked(); save || submitted {
+		panel.Label(title)
+		ui.Text(title).Style(dialogTitleStyle)
+		name := ui.TextInput(a.CollectionName)
+		name.OnSubmit(func() { a.saveCollection() })
+		name.Label("名称").AutoFocus()
+		ui.Text("父集合：" + a.parentLabel()).Style(dialogBodyStyle)
+		ui.Row().Style(dialogRowStyle).Children(func() {
+			ui.Button("取消").OnClick(func() {
+				a.EditingCollection.Set(false)
+			})
+			ui.PrimaryButton("保存").OnClick(func() {
 				a.saveCollection()
-			}
+			})
 		})
 	})
 }
@@ -109,9 +127,9 @@ func flattenCollections(nodes []*service.CollectionNode, out []domain.Collection
 }
 
 func (a *App) saveCollection() {
-	name := strings.TrimSpace(a.CollectionName)
+	name := strings.TrimSpace(a.CollectionName.Peek())
 	if name == "" {
-		a.Notice = "集合名称不能为空"
+		a.Notice.Set("集合名称不能为空")
 		return
 	}
 	library, parent, target := a.Library, a.CollectionParent, a.CollectionTarget
@@ -133,36 +151,46 @@ func (a *App) saveCollection() {
 		return err
 	}, After: func() {
 		if tooDeep {
-			a.Notice = "集合层级过深，改名可能破坏环检测，请先用「移动集合」调整层级"
+			a.Notice.Set("集合层级过深，改名可能破坏环检测，请先用「移动集合」调整层级")
 		}
 	}}) {
-		a.EditingCollection = false
+		a.EditingCollection.Set(false)
 	}
 }
 
-func (a *App) tagDialog(c *ui.Context) {
-	ui.Modal(c, &a.RenamingTag, func() {
+// openNewTag opens the tag dialog for a new tag, from the section's + button
+// or its menu.
+func (a *App) openNewTag() {
+	a.TagTarget = ""
+	a.RenamingTag.Set(true)
+}
+
+func (a *App) tagDialog() {
+	ui.Dialog(a.RenamingTag, func(panel ui.Element) {
 		title := "新建标签"
 		if a.TagTarget != "" {
 			title = "重命名标签"
 		}
-		ui.Text(c, title).Bold()
-		submitted := ui.TextInput(c, &a.TagName).Label("名称").AutoFocus().Submitted()
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if ui.Button(c, "取消").Clicked() {
-				a.RenamingTag = false
-			}
-			if save := ui.PrimaryButton(c, "保存").Clicked(); save || submitted {
+		panel.Label(title)
+		ui.Text(title).Style(dialogTitleStyle)
+		name := ui.TextInput(a.TagName)
+		name.OnSubmit(func() { a.saveTag() })
+		name.Label("名称").AutoFocus()
+		ui.Row().Style(dialogRowStyle).Children(func() {
+			ui.Button("取消").OnClick(func() {
+				a.RenamingTag.Set(false)
+			})
+			ui.PrimaryButton("保存").OnClick(func() {
 				a.saveTag()
-			}
+			})
 		})
 	})
 }
 
 func (a *App) saveTag() {
-	name := strings.TrimSpace(a.TagName)
+	name := strings.TrimSpace(a.TagName.Peek())
 	if name == "" {
-		a.Notice = "标签名称不能为空"
+		a.Notice.Set("标签名称不能为空")
 		return
 	}
 	library, target := a.Library, a.TagTarget
@@ -173,36 +201,38 @@ func (a *App) saveTag() {
 		_, _, err := library.CreateTag(ctx, name)
 		return err
 	}}) {
-		a.RenamingTag = false
+		a.RenamingTag.Set(false)
 	}
 }
 
 // assignDialog assigns the selected resource to a collection: each row adds
 // or removes that single membership, so a mistaken click is undone by
 // clicking again.
-func (a *App) assignDialog(c *ui.Context) {
-	ui.Modal(c, &a.AssigningCollections, func() {
-		ui.Text(c, "分配集合").Bold()
+func (a *App) assignDialog() {
+	ui.Dialog(a.AssigningCollections, func(panel ui.Element) {
+		panel.Label("分配集合")
+		ui.Text("分配集合").Style(dialogTitleStyle)
 		flat := flattenCollections(a.Collections, nil)
-		if len(flat) == 0 {
-			ui.Text(c, "还没有集合，先在左侧新建一个").TextColor(c.Theme().TextMuted)
-		}
-		ui.Column(c).Gap(2).Children(func() {
+		ui.Show(func() bool { return len(flat) == 0 }, func() {
+			ui.Text("还没有集合，先在左侧新建一个").Style(dialogBodyStyle)
+		})
+		ui.Column().Style(s.Gap(2)).Children(func() {
 			for _, collection := range flat {
+				collection := collection
 				member := a.inCollection(collection.ID)
-				box := "加入 " + collection.Name
+				label := "加入 " + collection.Name
 				if member {
-					box = "移出 " + collection.Name
+					label = "移出 " + collection.Name
 				}
-				if ui.Button(c, box).Disabled(a.Busy).Clicked() {
+				ui.Button(label).Disabled(a.Busy).OnClick(func() {
 					a.toggleCollection(collection.ID, !member)
-				}
+				})
 			}
 		})
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if ui.Button(c, "关闭").Clicked() {
-				a.AssigningCollections = false
-			}
+		ui.Row().Style(dialogRowStyle).Children(func() {
+			ui.Button("关闭").OnClick(func() {
+				a.AssigningCollections.Set(false)
+			})
 		})
 	})
 }
@@ -239,17 +269,18 @@ func (a *App) toggleCollection(id string, add bool) {
 	}})
 }
 
-// RenamingTag opens the rename dialog for a tag chosen in the navigation.
+// renameTag opens the rename dialog for a tag chosen in the navigation.
 func (a *App) renameTag(tag domain.Tag) {
-	a.TagTarget, a.TagName = tag.ID, tag.Name
-	a.RenamingTag = true
+	a.TagTarget = tag.ID
+	a.TagName.Set(tag.Name)
+	a.RenamingTag.Set(true)
 }
 
 // OpenRenameCollection opens the rename dialog for a collection.
 func (a *App) OpenRenameCollection(collection domain.Collection) {
 	a.RenamingCollection, a.CollectionTarget = true, collection.ID
-	a.CollectionName = collection.Name
-	a.EditingCollection = true
+	a.CollectionName.Set(collection.Name)
+	a.EditingCollection.Set(true)
 }
 
 // tagDialogForResource edits a resource's tags. The token field suggests the
@@ -257,24 +288,26 @@ func (a *App) OpenRenameCollection(collection domain.Collection) {
 // below it every existing tag is one click away, which is the quickest path
 // when its name is not worth typing again. The service creates any name that
 // does not exist yet.
-func (a *App) tagDialogForResource(c *ui.Context, t themeTokens) {
-	ui.Modal(c, &a.AssigningTags, func() {
+func (a *App) tagDialogForResource() {
+	ui.Dialog(a.AssigningTags, func(panel ui.Element) {
+		panel.Label("分配标签")
 		// The width is fixed so that a long tag list wraps inside the dialog
 		// instead of widening it toward the window's edge.
-		ui.Column(c).Width(420).Gap(10).Children(func() {
-			ui.Text(c, "分配标签").Bold()
-			ui.TokenField(c, &a.TagDraft, a.tagSuggestions()).Label("标签").
-				Placeholder("输入新标签，回车添加").Query(&a.TagQuery).AutoFocus()
-			ui.Text(c, "点击已有标签快速添加或移除；输入新名称会创建标签；留空则清除全部标签").
-				TextColor(t.Theme.TextMuted).FontSize(12)
-			a.quickTagPicks(c, t)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Clicked() {
-					a.AssigningTags = false
-				}
-				if ui.PrimaryButton(c, "保存").Clicked() {
+		ui.Column().Style(s.Of(dialogStackStyle, s.Width(420))).Children(func() {
+			ui.Text("分配标签").Style(dialogTitleStyle)
+			ui.TokenField(a.TagDraft, a.bound(a.tagSuggestions)).
+				Placeholder("输入新标签，回车添加").Query(a.TagQuery).Label("标签").
+				AutoFocus()
+			ui.Text("点击已有标签快速添加或移除；输入新名称会创建标签；留空则清除全部标签").
+				Style(dialogBodyStyle)
+			a.quickTagPicks()
+			ui.Row().Style(dialogRowStyle).Children(func() {
+				ui.Button("取消").OnClick(func() {
+					a.AssigningTags.Set(false)
+				})
+				ui.PrimaryButton("保存").OnClick(func() {
 					a.saveResourceTags()
-				}
+				})
 			})
 		})
 	})
@@ -282,56 +315,69 @@ func (a *App) tagDialogForResource(c *ui.Context, t themeTokens) {
 
 // quickTagPicks lists the existing tags as toggles, so assigning or removing
 // one needs no typing. The label names the action rather than the state, so
-// the click that changes it is the one assistive technology announces.
-func (a *App) quickTagPicks(c *ui.Context, t themeTokens) {
-	if len(a.Tags) == 0 {
-		ui.Text(c, "还没有标签，输入名称即可新建").TextColor(t.TextFaint).FontSize(11)
-		return
-	}
-	ui.Text(c, "已有标签").FontSize(11).FontWeight(600).TextColor(t.Theme.TextMuted)
-	ui.Scroll(c).MaxHeight(120).Children(func() {
-		ui.Row(c).Gap(6).Wrap().Children(func() {
-			for _, tag := range a.Tags {
-				selected := slices.Contains(a.TagDraft, tag.Name)
-				label := "添加标签 " + tag.Name
-				if selected {
-					label = "移除标签 " + tag.Name
-				}
-				b := ui.ButtonBase(c).Label(label).Padding(3, 8).Radius(7).Gap(4)
-				if selected {
-					b.Background(t.AccentSoft).Border(1, t.Theme.Accent.Alpha(0.45))
-				} else {
-					b.Background(t.Chip)
-					if b.Hovered() {
-						b.Background(t.Theme.SurfaceHover)
-					}
-				}
-				b.Children(func() {
-					if selected {
-						ui.Icon(c, icon("check")).Size(11, 11).TextColor(t.Theme.Accent)
-					}
-					text := ui.Text(c, tag.Name).FontSize(11).SingleLine()
-					if selected {
-						text.TextColor(t.Theme.Accent)
-					} else {
-						text.TextColor(t.Theme.TextMuted)
-					}
-				})
-				if b.Clicked() {
-					a.toggleTagDraft(tag.Name)
-				}
-			}
+// the click that changes it is what assistive technology announces.
+func (a *App) quickTagPicks() {
+	ui.Show(func() bool { return len(a.Tags) == 0 }, func() {
+		ui.Text("还没有标签，输入名称即可新建").Style(formHintStyle)
+	})
+	ui.Show(func() bool { return len(a.Tags) > 0 }, func() {
+		ui.Text("已有标签").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
+		ui.ScrollView().Style(s.MaxHeight(120)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+				ui.For(
+					tracked(a, func() []domain.Tag { return a.Tags }),
+					func(tag domain.Tag) string { return tag.ID },
+					func(tag domain.Tag) { a.quickTagPick(tag) },
+				)
+			})
 		})
+	})
+}
+
+// quickTagPick is one existing tag as a toggle. It reads the draft itself, so
+// choosing one repaints that pick alone.
+func (a *App) quickTagPick(tag domain.Tag) {
+	selected := func() bool { return slices.Contains(a.TagDraft.Get(), tag.Name) }
+	b := ui.ButtonBase().Style(dynamicAttr(func() s.Attr {
+		if selected() {
+			return quickPickOnStyle
+		}
+		return quickPickStyle
+	}))
+	b.Label(func() string {
+		if selected() {
+			return "移除标签 " + tag.Name
+		}
+		return "添加标签 " + tag.Name
+	})
+	b.Children(func() {
+		ui.Show(selected, func() {
+			ui.Icon(icon("check")).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.Accent))
+		})
+		ui.Text(tag.Name).Style(
+			s.FontSize(11), s.NoWrap(true),
+			s.TextColor(func() s.Color {
+				if selected() {
+					return s.Palette.Accent
+				}
+				return s.Palette.TextMuted
+			}),
+		)
+	})
+	b.OnClick(func() {
+		a.toggleTagDraft(tag.Name)
 	})
 }
 
 // toggleTagDraft adds or removes one existing tag in the dialog's selection.
 func (a *App) toggleTagDraft(name string) {
-	if at := slices.Index(a.TagDraft, name); at >= 0 {
-		a.TagDraft = slices.Delete(a.TagDraft, at, at+1)
-		return
+	draft := slices.Clone(a.TagDraft.Peek())
+	if at := slices.Index(draft, name); at >= 0 {
+		draft = slices.Delete(draft, at, at+1)
+	} else {
+		draft = append(draft, name)
 	}
-	a.TagDraft = append(a.TagDraft, name)
+	a.TagDraft.Set(draft)
 }
 
 // tagSuggestions is what the token field offers while the user types: the
@@ -340,7 +386,7 @@ func (a *App) toggleTagDraft(name string) {
 // happens here rather than in the field.
 func (a *App) tagSuggestions() []string {
 	var starts, contains []string
-	q := strings.ToLower(strings.TrimSpace(a.TagQuery))
+	q := strings.ToLower(strings.TrimSpace(a.TagQuery.Get()))
 	for _, tag := range a.Tags {
 		switch l := strings.ToLower(tag.Name); {
 		case q == "" || strings.HasPrefix(l, q):
@@ -361,42 +407,45 @@ func (a *App) saveResourceTags() {
 	// so leaving the field with Enter to do does not discard it. The service
 	// trims and deduplicates, which also covers an unfinished name that is
 	// already selected.
-	names := slices.Clone(a.TagDraft)
-	if pending := strings.TrimSpace(a.TagQuery); pending != "" {
+	names := slices.Clone(a.TagDraft.Peek())
+	if pending := strings.TrimSpace(a.TagQuery.Peek()); pending != "" {
 		names = append(names, pending)
 	}
 	if a.start(Task{Label: "更新标签", Run: func(ctx context.Context) error {
 		_, err := library.SetResourceTags(ctx, resourceID, names)
 		return err
 	}}) {
-		a.AssigningTags = false
-		a.TagDraft, a.TagQuery = nil, ""
+		a.AssigningTags.Set(false)
+		a.TagDraft.Set(nil)
+		a.TagQuery.Set("")
 	}
 }
 
 // moveCollectionDialog reparents a collection. The service refuses a cycle,
 // and the refusal is shown in the dialog so the user can pick another parent.
-func (a *App) moveCollectionDialog(c *ui.Context) {
-	ui.Modal(c, &a.MovingCollection, func() {
-		ui.Text(c, "移动集合").Bold()
-		ui.Text(c, "把「"+a.collectionName(a.MoveTarget)+"」移动到：").FontSize(12)
-		if a.MoveMessage != "" {
-			ui.Text(c, a.MoveMessage).TextColor(c.Theme().TextMuted).FontSize(12)
-		}
-		ui.Column(c).Gap(2).Children(func() {
-			if ui.Button(c, "根（不放入任何集合）").Disabled(a.Busy).Clicked() {
+func (a *App) moveCollectionDialog() {
+	ui.Dialog(a.MovingCollection, func(panel ui.Element) {
+		panel.Label("移动集合")
+		ui.Text("移动集合").Style(dialogTitleStyle)
+		ui.Text("把「" + a.collectionName(a.MoveTarget) + "」移动到：").Style(s.FontSize(12))
+		ui.Show(func() bool { return a.MoveMessage.Get() != "" }, func() {
+			ui.Text(a.MoveMessage).Style(dialogBodyStyle)
+		})
+		ui.Column().Style(s.Gap(2)).Children(func() {
+			ui.Button("根（不放入任何集合）").Disabled(a.Busy).OnClick(func() {
 				a.moveCollectionTo("")
-			}
+			})
 			for _, collection := range a.moveCandidates() {
-				if ui.Button(c, collection.Name).Disabled(a.Busy).Clicked() {
+				collection := collection
+				ui.Button(collection.Name).Disabled(a.Busy).OnClick(func() {
 					a.moveCollectionTo(collection.ID)
-				}
+				})
 			}
 		})
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if ui.Button(c, "关闭").Clicked() {
-				a.MovingCollection = false
-			}
+		ui.Row().Style(dialogRowStyle).Children(func() {
+			ui.Button("关闭").OnClick(func() {
+				a.MovingCollection.Set(false)
+			})
 		})
 	})
 }
@@ -453,11 +502,11 @@ func (a *App) moveCollectionTo(parentID string) {
 		return err
 	}, After: func() {
 		if tooDeep {
-			a.MoveMessage = "集合层级过深，无法安全移动：请先把部分子集合移到更浅的位置"
+			a.MoveMessage.Set("集合层级过深，无法安全移动：请先把部分子集合移到更浅的位置")
 		}
 	}}) {
 		if !tooDeep {
-			a.MovingCollection = false
+			a.MovingCollection.Set(false)
 		}
 	}
 }

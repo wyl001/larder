@@ -3,38 +3,52 @@ package ui
 import (
 	"testing"
 
-	goui "github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
 // TestProductThemeContrast checks the palette itself, without a window. The
 // widget colors are the ones a selected row or a dialog actually uses.
 func TestProductThemeContrast(t *testing.T) {
 	for _, dark := range []bool{false, true} {
-		tokens := themeForTest(dark)
-		if tokens.Theme.Background == tokens.Theme.Text {
+		theme := productTheme(dark)
+		if theme.Background == theme.Text {
 			t.Errorf("dark=%v: 背景和正文同色", dark)
 		}
-		if tokens.Theme.Surface == tokens.Theme.Background {
+		if theme.Surface == theme.Background {
 			t.Errorf("dark=%v: 表面和背景没有区分", dark)
 		}
-		if tokens.Theme.Accent == tokens.Theme.Text {
+		if theme.Accent == theme.Text {
 			t.Errorf("dark=%v: 强调色与正文同色", dark)
 		}
-		if tokens.Sidebar == tokens.Theme.Background {
+		if palette.Sidebar == theme.Background {
 			t.Errorf("dark=%v: 侧栏和内容区没有色阶差", dark)
 		}
-		if tokens.Theme.FontSize < 12 {
-			t.Errorf("dark=%v: 字号 %v 太小", dark, tokens.Theme.FontSize)
+		if theme.FontSize < 12 {
+			t.Errorf("dark=%v: 字号 %v 太小", dark, theme.FontSize)
 		}
 	}
 }
 
-// themeForTest builds the palette without a widget context: the same values
-// applyProductTheme installs.
-func themeForTest(dark bool) themeTokens {
-	base := goui.LightTheme()
-	if dark {
-		base = goui.DarkTheme()
+// TestProductThemeIsOpaque guards the one trap the 1.0 color type has: a
+// color built as a struct literal is unset and paints nothing, so every
+// product color has to come from s.Hex, s.RGB, s.RGBA, s.LightDark or a
+// theme field.
+func TestProductThemeIsOpaque(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		theme := productTheme(dark)
+		for name, c := range map[string]s.Color{
+			"background": theme.Background,
+			"surface":    theme.Surface,
+			"text":       theme.Text,
+			"accent":     theme.Accent,
+			"border":     theme.Border,
+		} {
+			if !c.IsSet() {
+				t.Errorf("dark=%v: %s 颜色未设置", dark, name)
+			}
+		}
+		if !palette.Sidebar.IsSet() || !palette.Hairline.IsSet() || !palette.Chip.IsSet() {
+			t.Errorf("dark=%v: 产品色未设置", dark)
+		}
 	}
-	return paletteFor(base, dark)
 }

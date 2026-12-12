@@ -54,7 +54,7 @@ func TestRenderScreenshots(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		h.tester.SetDark(dark)
 		for _, mode := range []ViewMode{ViewModeList, ViewModeGrid} {
-			h.app.ViewMode = mode
+			h.app.ViewMode.Set(mode)
 			h.tester.Frame()
 			img := h.tester.Image()
 			name := "list"

@@ -29,8 +29,8 @@ func TestResourceContextMenuSelectsClickedRowAndTargetsIt(t *testing.T) {
 		t.Fatalf("右键资源：%v", err)
 	}
 	waitIdle(t, h)
-	if h.app.Chosen != second.Resource.ID {
-		t.Errorf("右键后选中 %q，预期 %q", h.app.Chosen, second.Resource.ID)
+	if h.app.Chosen.Peek() != second.Resource.ID {
+		t.Errorf("右键后选中 %q，预期 %q", h.app.Chosen.Peek(), second.Resource.ID)
 	}
 	if h.app.Detail == nil || h.app.Detail.ID != second.Resource.ID {
 		t.Errorf("检查器没有跟随右键记录：%+v", h.app.Detail)
@@ -55,7 +55,7 @@ func TestResourceContextMenuSelectsClickedRowAndTargetsIt(t *testing.T) {
 		}
 	}
 	h.closeMenu(t)
-	if len(h.app.Items) != 2 || h.app.Chosen != second.Resource.ID {
+	if len(h.app.Items) != 2 || h.app.Chosen.Peek() != second.Resource.ID {
 		t.Errorf("关闭菜单改变了列表或选择：%+v", h.app.Items)
 	}
 	_ = first
@@ -97,13 +97,13 @@ func TestContextMenuEditUsesClickedResource(t *testing.T) {
 		t.Fatalf("选择编辑：%v（菜单：%v）", err, h.tester.Menu())
 	}
 	waitIdle(t, h)
-	if !h.app.Editing || h.app.EditTarget != second.Resource.ID {
+	if !h.app.Editing.Peek() || h.app.EditTarget != second.Resource.ID {
 		t.Fatalf("编辑目标为 %q，预期 %q", h.app.EditTarget, second.Resource.ID)
 	}
-	if h.app.EditName != second.Resource.Name {
-		t.Errorf("编辑名称来自旧记录：%q", h.app.EditName)
+	if h.app.EditName.Peek() != second.Resource.Name {
+		t.Errorf("编辑名称来自旧记录：%q", h.app.EditName.Peek())
 	}
-	h.app.EditName = "右键改名"
+	h.app.EditName.Set("右键改名")
 	h.clickFrame(t, "保存")
 	stored, err := h.app.Library.Get(ctx, second.Resource.ID)
 	if err != nil {

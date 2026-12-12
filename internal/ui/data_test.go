@@ -66,7 +66,7 @@ func TestAddMenuCreatesEveryResourceKind(t *testing.T) {
 		if !h.tester.HasText("添加" + tc.kind.String()) {
 			t.Errorf("%s 打开的对话框标题不对：%q", tc.item, h.tester.Texts())
 		}
-		h.app.URLDraft = tc.url
+		h.app.URLDraft.Set(tc.url)
 		h.clickFrame(t, "保存")
 	}
 
@@ -116,7 +116,7 @@ func TestImageAndVideoOpenAndRevealLikeFiles(t *testing.T) {
 func TestGitRepositoryReusesTheURLRecord(t *testing.T) {
 	h := newHarness(t)
 	h.addFromMenu(t, "网址…")
-	h.app.URLDraft = "https://github.com/example/repo"
+	h.app.URLDraft.Set("https://github.com/example/repo")
 	h.clickFrame(t, "保存")
 	first := h.app.Items[0]
 	if first.Type != domain.TypeURL {
@@ -127,7 +127,7 @@ func TestGitRepositoryReusesTheURLRecord(t *testing.T) {
 	}
 
 	h.addFromMenu(t, "Git 仓库…")
-	h.app.URLDraft = "https://github.com/example/repo"
+	h.app.URLDraft.Set("https://github.com/example/repo")
 	h.clickFrame(t, "保存")
 	waitIdle(t, h)
 	if len(h.app.Items) != 1 {
@@ -137,8 +137,8 @@ func TestGitRepositoryReusesTheURLRecord(t *testing.T) {
 	if kept.ID != first.ID || kept.Type != domain.TypeURL || kept.Name != "我的仓库" || kept.Note != "说明" {
 		t.Fatalf("重复收藏改动了原记录：%+v", kept)
 	}
-	if !strings.Contains(h.app.Notice, "复用原记录") {
-		t.Errorf("提示为 %q", h.app.Notice)
+	if !strings.Contains(h.app.Notice.Peek(), "复用原记录") {
+		t.Errorf("提示为 %q", h.app.Notice.Peek())
 	}
 }
 
@@ -160,8 +160,8 @@ func TestDataDialogBackupAndExport(t *testing.T) {
 	if _, err := os.Stat(backup); err != nil {
 		t.Fatalf("没有写出备份：%v", err)
 	}
-	if !strings.Contains(h.app.DataMessage, "已备份到") {
-		t.Errorf("提示为 %q", h.app.DataMessage)
+	if !strings.Contains(h.app.DataMessage.Peek(), "已备份到") {
+		t.Errorf("提示为 %q", h.app.DataMessage.Peek())
 	}
 
 	for _, tc := range []struct {
@@ -178,8 +178,8 @@ func TestDataDialogBackupAndExport(t *testing.T) {
 		if err != nil || info.Size() == 0 {
 			t.Fatalf("%s 没有写出文件：%v", tc.button, err)
 		}
-		if !strings.Contains(h.app.DataMessage, "已导出到") {
-			t.Errorf("%s 的提示为 %q", tc.button, h.app.DataMessage)
+		if !strings.Contains(h.app.DataMessage.Peek(), "已导出到") {
+			t.Errorf("%s 的提示为 %q", tc.button, h.app.DataMessage.Peek())
 		}
 	}
 }
@@ -228,7 +228,7 @@ func TestRestoreAsksBeforeReplacingTheLibrary(t *testing.T) {
 	if len(h.app.Items) != 1 || !strings.Contains(h.app.Items[0].Name, "恢复前") {
 		t.Fatalf("恢复后列表为 %+v", h.app.Items)
 	}
-	if h.app.DataMessage == "" {
+	if h.app.DataMessage.Peek() == "" {
 		t.Error("恢复完成没有提示")
 	}
 }

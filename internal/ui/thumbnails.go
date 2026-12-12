@@ -121,6 +121,9 @@ func (c *thumbnailCache) pump(a *App) {
 				}
 				c.evict()
 				c.pump(a)
+				// The cell showing this record follows the model: a new
+				// preview is part of it, so publish the change.
+				a.bump()
 			})
 		}(req)
 	}

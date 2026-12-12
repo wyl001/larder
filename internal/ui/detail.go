@@ -5,132 +5,160 @@ import (
 
 	"github.com/wyl001/larder/internal/domain"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// inspector draws the context panel for the selected resource. It exists
-// only while a selection is shown and the user has not collapsed it, so the
-// content area never loses width to an empty placeholder.
-func (a *App) inspector(c *ui.Context, t themeTokens) {
-	detail := a.Detail
-	if detail == nil {
-		return
-	}
-	ui.Column(c).Width(320).FillHeight().Background(t.Inspector).
-		BorderWidth(0, 0, 0, 1).BorderColor(t.Hairline).Children(func() {
-		ui.Row(c).Padding(14, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-			typeTile(c, t, detail.Type, 30)
-			ui.Text(c, detail.Type.String()).FontSize(11).FontWeight(600).TextColor(t.Theme.TextMuted).Grow(1)
-			if b := iconButton(c, t, "pencil", "编辑"); b.Clicked() {
-				a.editResource(*detail)
-			}
-			if b := iconButton(c, t, "panel-right", "折叠"); b.Clicked() {
-				a.toggleInspector()
-			}
-		})
-		ui.Scroll(c).Grow(1).Padding(0, 16, 16, 16).Children(func() {
-			ui.Text(c, detail.Name).FontSize(20).FontWeight(600)
-			ui.Text(c, detail.Type.String()).FontSize(11).TextColor(t.Theme.TextMuted)
+var (
+	inspectorStyle     = s.Of(s.Width(320), s.Height(s.Fill), s.Background(palette.Inspector), s.BorderColor(palette.Hairline), s.BorderWidth(0, 0, 0, 1))
+	inspectorHeadStyle = s.Of(s.Padding(14, 16), s.Gap(8), s.Align(s.Center))
+	detailTitleStyle   = s.Of(s.FontSize(20), s.FontWeight(s.Semibold))
+	detailCardStyle    = s.Of(
+		s.Padding(10), s.Radius(10), s.Background(s.Palette.Surface),
+		s.BorderWidth(1), s.BorderColor(palette.Hairline), s.Gap(6),
+	)
+	detailPathStyle    = s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+	detailNoteStyle    = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	warningBoxStyle    = s.Of(s.Padding(10), s.Radius(9), s.Background(palette.WarningSoft), s.Gap(6))
+	emptyDetailStyle   = s.Of(s.FontSize(11), s.TextColor(palette.TextFaint))
+	detailHeadingStyle = s.Of(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Padding(10, 0, 2, 0))
+	infoLabelStyle     = s.Of(s.Width(68), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+	infoValueStyle     = s.Of(s.FontSize(11), s.NoWrap(true))
+	chipRowStyle       = s.Of(s.Gap(4), s.Wrap(true))
+)
 
-			ui.Column(c).Padding(10).Radius(10).Background(t.Theme.Surface).Border(1, t.Hairline).Gap(6).Children(func() {
-				location := detail.Path
-				if location == "" {
-					location = detail.URI
+// inspector draws the context panel for the selected resource. It exists only
+// while a selection is shown and the user has not collapsed it, so the content
+// area never loses width to an empty placeholder.
+func (a *App) inspector() {
+	ui.Show(a.bound(func() bool { return a.Detail != nil && a.InspectorOpen.Get() }), func() {
+		ui.Column().Style(inspectorStyle).Children(func() {
+			ui.Dynamic(func() {
+				detail := a.Detail
+				if detail == nil {
+					return
 				}
-				loc := ui.Text(c, location).FontSize(11).TextColor(t.Theme.TextMuted).SingleLine()
-				loc.Tooltip(location)
-				ui.Row(c).Gap(6).Children(func() {
-					if b := primaryAction(c, "打开", "external-link"); b.Clicked() {
-						a.open()
-					}
-					if !detail.Type.Link() {
-						if b := secondaryAction(c, t, "定位", "map-pin"); b.Clicked() {
-							a.reveal()
-						}
-					}
-					more := iconButton(c, t, "ellipsis", "更多资源操作")
-					more.PopoverMenuButton(func(m *ui.Menu) {
-						if m.Item("刷新").Disabled(a.Busy).Chosen() {
-							a.refreshResource(detail.ID)
-						}
-						if !detail.Type.Link() && m.Item("重新定位").Disabled(a.Busy).Chosen() {
-							a.relocateResource(detail.ID, detail.Type == domain.TypeFolder)
-						}
-						m.Separator()
-						if m.Item("删除").Disabled(a.Busy).Chosen() {
-							a.removeResource(detail.ID)
-						}
-					})
-				})
+				a.inspectorBody(detail)
 			})
-
-			if detail.Status == domain.StatusMissing || detail.Status == domain.StatusUnavailable {
-				message := "路径不可访问，收藏记录仍然保留。"
-				if detail.Status == domain.StatusMissing {
-					message = "原始路径已不存在，收藏记录仍然保留。"
-				}
-				ui.Column(c).Padding(10).Radius(9).Background(t.WarningSoft).Gap(6).Children(func() {
-					ui.Row(c).Gap(6).Children(func() {
-						ui.Icon(c, icon("alert-triangle")).Size(15, 15).TextColor(t.Theme.Warning)
-						ui.Text(c, message).FontSize(11).TextColor(t.Theme.TextMuted).Grow(1)
-					})
-					if !detail.Type.Link() {
-						if b := ui.Button(c, "重新定位").Clicked(); b {
-							a.relocate(detail.Type == domain.TypeFolder)
-						}
-					}
-				})
-			}
-
-			a.detailHeading(c, t, "分类")
-			ui.Row(c).Gap(4).Wrap().Children(func() {
-				if len(a.DetailCollections) == 0 {
-					ui.Text(c, "不属于任何集合").FontSize(11).TextColor(t.TextFaint)
-				}
-				for _, collection := range a.DetailCollections {
-					chip(c, t, collection.Name)
-				}
-			})
-			if b := ui.Button(c, "分配集合…").Disabled(a.Busy).Clicked(); b {
-				a.AssigningCollections = true
-			}
-			ui.Row(c).Gap(4).Wrap().Children(func() {
-				if len(a.DetailTags) == 0 {
-					ui.Text(c, "没有标签").FontSize(11).TextColor(t.TextFaint)
-				}
-				for _, tag := range a.DetailTags {
-					chip(c, t, "#"+tag.Name)
-				}
-			})
-			if b := ui.Button(c, "分配标签…").Disabled(a.Busy).Clicked(); b {
-				a.TagDraft = tagNameList(a.DetailTags)
-				a.TagQuery = ""
-				a.AssigningTags = true
-			}
-
-			a.detailHeading(c, t, "备注")
-			ui.Text(c, emptyPlaceholder(detail.Note, "没有备注")).FontSize(12).TextColor(t.Theme.TextMuted)
-			if b := ui.Button(c, "编辑备注").Clicked(); b {
-				a.editResource(*detail)
-			}
-
-			a.detailHeading(c, t, "信息")
-			a.detailInfoRow(c, t, "收藏时间", formatTime(detail.CreatedAt))
-			a.detailInfoRow(c, t, "最近访问", formatOptional(detail.OpenedAt, "从未打开"))
-			a.detailInfoRow(c, t, "最近检查", formatOptional(detail.CheckedAt, "尚未检查"))
-			a.detailInfoRow(c, t, "状态", detail.Status.String())
 		})
 	})
 }
 
-func (a *App) detailHeading(c *ui.Context, t themeTokens, title string) {
-	ui.Text(c, title).FontSize(11).FontWeight(600).TextColor(t.Theme.TextMuted).Padding(10, 0, 2, 0)
+func (a *App) inspectorBody(detail *domain.Resource) {
+	ui.Row().Style(inspectorHeadStyle).Children(func() {
+		typeTile(detail.Type, 30)
+		ui.Text(detail.Type.String()).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+		edit := iconButton("pencil", "编辑")
+		edit.OnClick(func() { a.editResource(*detail) })
+		collapse := iconButton("panel-right", "折叠")
+		collapse.OnClick(func() { a.toggleInspector() })
+	})
+	ui.ScrollView().Style(s.Grow(1), s.Padding(0, 16, 16, 16)).Children(func() {
+		ui.Text(detail.Name).Style(detailTitleStyle)
+		ui.Text(detail.Type.String()).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+		location := detail.Path
+		if location == "" {
+			location = detail.URI
+		}
+		ui.Column().Style(detailCardStyle).Children(func() {
+			loc := ui.Text(location).Style(detailPathStyle)
+			loc.Tooltip(location)
+			ui.Row().Style(s.Gap(6)).Children(func() {
+				openButton := primaryAction("打开", "external-link")
+				openButton.OnClick(func() { a.openChosen() })
+				if !detail.Type.Link() {
+					reveal := secondaryAction("定位", "map-pin")
+					reveal.OnClick(func() { a.reveal() })
+				}
+				more := iconButton("ellipsis", "更多资源操作")
+				more.PopoverMenuButton(func(m *ui.Menu) {
+					m.Item("刷新").Disabled(a.Busy.Peek()).OnClick(func() {
+						a.refreshResource(detail.ID)
+					})
+					if !detail.Type.Link() {
+						m.Item("重新定位").Disabled(a.Busy.Peek()).OnClick(func() {
+							a.relocateResource(detail.ID, detail.Type == domain.TypeFolder)
+						})
+					}
+					m.Separator()
+					m.Item("删除").Disabled(a.Busy.Peek()).OnClick(func() {
+						a.removeResource(detail.ID)
+					})
+				})
+			})
+		})
+
+		if detail.Status == domain.StatusMissing || detail.Status == domain.StatusUnavailable {
+			message := "路径不可访问，收藏记录仍然保留。"
+			if detail.Status == domain.StatusMissing {
+				message = "原始路径已不存在，收藏记录仍然保留。"
+			}
+			ui.Column().Style(warningBoxStyle).Children(func() {
+				ui.Row().Style(s.Gap(6)).Children(func() {
+					ui.Icon(icon("alert-triangle")).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.Warning))
+					ui.Text(message).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+				})
+				if !detail.Type.Link() {
+					ui.Button("重新定位").OnClick(func() {
+						a.relocate(detail.Type == domain.TypeFolder)
+					})
+				}
+			})
+		}
+
+		a.detailHeading("分类")
+		ui.Row().Style(chipRowStyle).Children(func() {
+			ui.Show(func() bool { return len(a.DetailCollections) == 0 }, func() {
+				ui.Text("不属于任何集合").Style(emptyDetailStyle)
+			})
+			ui.For(
+				func() []domain.Collection { return a.DetailCollections },
+				func(collection domain.Collection) string { return collection.ID },
+				func(collection domain.Collection) { chip(collection.Name) },
+			)
+		})
+		assign := ui.Button("分配集合…").Disabled(func() bool { return a.Busy.Get() })
+		assign.OnClick(func() { a.AssigningCollections.Set(true) })
+
+		a.detailHeading("标签")
+		ui.Row().Style(chipRowStyle).Children(func() {
+			ui.Show(func() bool { return len(a.DetailTags) == 0 }, func() {
+				ui.Text("没有标签").Style(emptyDetailStyle)
+			})
+			ui.For(
+				func() []domain.Tag { return a.DetailTags },
+				func(tag domain.Tag) string { return tag.ID },
+				func(tag domain.Tag) { chip("#" + tag.Name) },
+			)
+		})
+		tags := ui.Button("分配标签…").Disabled(func() bool { return a.Busy.Get() })
+		tags.OnClick(func() {
+			a.TagDraft.Set(tagNameList(a.DetailTags))
+			a.TagQuery.Set("")
+			a.AssigningTags.Set(true)
+		})
+
+		a.detailHeading("备注")
+		ui.Text(emptyPlaceholder(detail.Note, "没有备注")).Style(detailNoteStyle)
+		note := ui.Button("编辑备注")
+		note.OnClick(func() { a.editResource(*detail) })
+
+		a.detailHeading("信息")
+		a.detailInfoRow("收藏时间", formatTime(detail.CreatedAt))
+		a.detailInfoRow("最近访问", formatOptional(detail.OpenedAt, "从未打开"))
+		a.detailInfoRow("最近检查", formatOptional(detail.CheckedAt, "尚未检查"))
+		a.detailInfoRow("状态", detail.Status.String())
+	})
 }
 
-func (a *App) detailInfoRow(c *ui.Context, t themeTokens, label, value string) {
-	ui.Row(c).Gap(8).Children(func() {
-		ui.Text(c, label).Width(68).FontSize(11).TextColor(t.Theme.TextMuted).SingleLine()
-		ui.Text(c, value).FontSize(11).SingleLine()
+func (a *App) detailHeading(title string) {
+	ui.Text(title).Style(detailHeadingStyle)
+}
+
+func (a *App) detailInfoRow(label, value string) {
+	ui.Row().Style(s.Gap(8)).Children(func() {
+		ui.Text(label).Style(infoLabelStyle)
+		ui.Text(value).Style(infoValueStyle)
 	})
 }
 

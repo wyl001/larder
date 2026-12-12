@@ -176,7 +176,7 @@ func main() {
 			if !app.Ready || !app.Alive() {
 				return
 			}
-			app.Notice = message
+			app.Notice.Set(message)
 			app.Reload()
 		}
 		quickWindow = mygo.NewWindow(mygo.WindowOptions{
@@ -216,12 +216,12 @@ func main() {
 		})
 		if trayErr != nil {
 			log.Printf("创建托盘图标失败：%v", trayErr)
-			app.TrayError = trayErr
+			app.TrayError.Set(trayErr)
 			tray = nil
 		}
 		if err := mygo.GlobalShortcut.Register(quickShortcut, showQuick); err != nil {
 			log.Printf("注册快捷键失败：%v", err)
-			app.ShortcutError = err
+			app.ShortcutError.Set(err)
 		}
 		opened = make(chan *store.Store, 1)
 		go func() {
@@ -263,7 +263,7 @@ func main() {
 					app.LoadUIPreferences(prefsPath)
 					app.Query = appui.DefaultQuery()
 					if recovery != "" {
-						app.Notice = recovery
+						app.Notice.Set(recovery)
 					}
 					app.Reload()
 					app.BackfillSearchText()

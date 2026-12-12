@@ -7,6 +7,7 @@ import (
 	"github.com/wyl001/larder/internal/domain"
 	"github.com/wyl001/larder/internal/service"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -43,40 +44,41 @@ func (a *App) BackfillSearchText() {
 // a plain file stays a file, and an address saved as a repository stays a
 // repository. Requirement 01 lists all six, and a menu keeps the toolbar from
 // growing a button per kind.
-func (a *App) addMenu(c *ui.Context) {
-	ui.PopoverMenuButton(c, "添加", a.buildAddMenu)
+func (a *App) addMenu() {
+	ui.PopoverMenuButton("添加", a.buildAddMenu)
 }
 
 // buildAddMenu is the one resource menu used by the toolbar and the empty
 // state, so both offer exactly the six kinds the service accepts.
 func (a *App) buildAddMenu(m *ui.Menu) {
-	if m.Item("文件…").Disabled(a.Busy).Chosen() {
+	m.Item("文件…").Disabled(a.Busy.Peek()).OnClick(func() {
 		a.addLocal(domain.TypeFile)
-	}
-	if m.Item("文件夹…").Disabled(a.Busy).Chosen() {
+	})
+	m.Item("文件夹…").Disabled(a.Busy.Peek()).OnClick(func() {
 		a.addLocal(domain.TypeFolder)
-	}
-	if m.Item("图片…").Disabled(a.Busy).Chosen() {
+	})
+	m.Item("图片…").Disabled(a.Busy.Peek()).OnClick(func() {
 		a.addLocal(domain.TypeImage)
-	}
-	if m.Item("视频…").Disabled(a.Busy).Chosen() {
+	})
+	m.Item("视频…").Disabled(a.Busy.Peek()).OnClick(func() {
 		a.addLocal(domain.TypeVideo)
-	}
+	})
 	m.Separator()
-	if m.Item("网址…").Disabled(a.Busy).Chosen() {
+	m.Item("网址…").Disabled(a.Busy.Peek()).OnClick(func() {
 		a.openURLDialog(domain.TypeURL)
-	}
-	if m.Item("Git 仓库…").Disabled(a.Busy).Chosen() {
+	})
+	m.Item("Git 仓库…").Disabled(a.Busy.Peek()).OnClick(func() {
 		a.openURLDialog(domain.TypeGitRepo)
-	}
+	})
 }
 
 // openURLDialog starts the address dialog for one web type. Both share the
 // same field and validation; only the type saved differs.
 func (a *App) openURLDialog(kind domain.Type) {
 	a.URLType = kind
-	a.URLDraft, a.URLMessage = "", ""
-	a.AddingURL = true
+	a.URLDraft.Set("")
+	a.URLMessage.Set("")
+	a.AddingURL.Set(true)
 }
 
 // addLocal asks for a path of kind and saves it. The dialog runs in the task's
@@ -106,62 +108,61 @@ func (a *App) addLocal(kind domain.Type) {
 // dataDialog is the data management panel: backup, restore, and the two export
 // formats. Restoring replaces the library, so it asks in an alert before it
 // starts; a backup or an export only writes a file the user chose.
-func (a *App) dataDialog(c *ui.Context) {
-	ui.Modal(c, &a.ManagingData, func() {
-		ui.Text(c, "数据管理").FontSize(16).Bold()
-		ui.Text(c, "备份包含收藏、集合、标签与它们的归属，不含原始文件。").TextColor(c.Theme().TextMuted).FontSize(12)
-		if a.DataMessage != "" {
-			ui.Text(c, a.DataMessage).FontSize(12)
-		}
-		ui.Row(c).Gap(8).Wrap().Children(func() {
-			if ui.Button(c, "备份到文件…").Disabled(a.Busy).Clicked() {
+func (a *App) dataDialog() {
+	ui.Dialog(a.ManagingData, func(panel ui.Element) {
+		panel.Label("数据管理")
+		ui.Text("数据管理").Style(dialogTitleStyle)
+		ui.Text("备份包含收藏、集合、标签与它们的归属，不含原始文件。").Style(dialogBodyStyle)
+		ui.Show(func() bool { return a.DataMessage.Get() != "" }, func() {
+			ui.Text(a.DataMessage).Style(s.FontSize(12))
+		})
+		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+			ui.Button("备份到文件…").Disabled(a.Busy).OnClick(func() {
 				a.backupLibrary()
-			}
-			if ui.Button(c, "从备份恢复…").Disabled(a.Busy).Clicked() {
+			})
+			ui.Button("从备份恢复…").Disabled(a.Busy).OnClick(func() {
 				a.askRestore()
-			}
+			})
 		})
-		ui.Row(c).Gap(8).Wrap().Children(func() {
-			if ui.Button(c, "导出 JSON…").Disabled(a.Busy).Clicked() {
+		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+			ui.Button("导出 JSON…").Disabled(a.Busy).OnClick(func() {
 				a.exportLibrary(service.ExportJSONSuffix)
-			}
-			if ui.Button(c, "导出 CSV…").Disabled(a.Busy).Clicked() {
+			})
+			ui.Button("导出 CSV…").Disabled(a.Busy).OnClick(func() {
 				a.exportLibrary(service.ExportCSVSuffix)
-			}
+			})
 		})
-		ui.Text(c, "恢复会替换整个收藏库，现有收藏不会保留；JSON 与 CSV 只导出，不提供导入。").TextColor(c.Theme().TextMuted).FontSize(12)
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if ui.Button(c, "关闭").Clicked() {
-				a.ManagingData = false
-			}
+		ui.Text("恢复会替换整个收藏库，现有收藏不会保留；JSON 与 CSV 只导出，不提供导入。").Style(dialogBodyStyle)
+		ui.Row().Style(dialogRowStyle).Children(func() {
+			ui.Button("关闭").OnClick(func() {
+				a.ManagingData.Set(false)
+			})
 		})
 	})
-	a.restoreAlert(c)
+	a.restoreAlert()
 }
 
 // restoreAlert asks before the library is replaced. Escape and Cancel both
 // leave the library untouched; the confirm button is worded with the effect
 // rather than "OK", because it cannot be undone.
-func (a *App) restoreAlert(c *ui.Context) {
-	open := a.Restoring
+func (a *App) restoreAlert() {
 	message := "当前收藏库将被备份内容替换，现有收藏、集合与标签不会保留。此操作不能撤销。"
 	if a.RestoreBackup != "" {
 		message += "\n\n备份文件：" + a.RestoreBackup
 	}
-	switch ui.AlertDialog(c, &open, "用备份替换当前收藏库？", message, "取消", "替换") {
-	case 0:
-		a.Restoring, a.RestoreBackup = false, ""
-	case 1:
-		a.beginRestore()
-	}
-	a.Restoring = open
+	ui.AlertDialog(a.Restoring, "用备份替换当前收藏库？", message,
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{Label: "替换", Destructive: true, OnClick: func() {
+			a.beginRestore()
+		}},
+	)
 }
 
 // askRestore picks the backup file, then opens the confirmation for it.
 func (a *App) askRestore() {
 	choose := a.ChooseBackup
 	if choose == nil {
-		a.DataMessage = "当前环境不能选择备份文件"
+		a.DataMessage.Set("当前环境不能选择备份文件")
 		return
 	}
 	library := a.Library
@@ -189,7 +190,7 @@ func (a *App) pickRestore(path string) {
 		return
 	}
 	a.RestoreBackup = path
-	a.Restoring = true
+	a.Restoring.Set(true)
 }
 
 // beginRestore runs the restore in the background. On success the window
@@ -201,55 +202,58 @@ func (a *App) beginRestore() {
 		return
 	}
 	var taskErr error
-	a.Maintaining = "正在恢复收藏库"
+	a.Maintaining.Set("正在恢复收藏库")
 	ok := a.start(Task{Label: "恢复收藏库", Run: func(ctx context.Context) error {
 		taskErr = library.Restore(ctx, path)
 		return taskErr
 	}, After: func() {
 		a.resetToEmptyQuery()
-		a.DataMessage = "已从备份恢复收藏库"
-		a.ManagingData = true
+		a.DataMessage.Set("已从备份恢复收藏库")
+		a.ManagingData.Set(true)
 	}, Finally: func() {
-		a.Maintaining = ""
+		a.Maintaining.Set("")
 		if taskErr != nil {
 			// The failure notice belongs in the dialog, which is what the user
 			// is looking at; the list's notice would be behind the modal.
-			a.DataMessage = "恢复失败：" + taskErr.Error()
-			a.ManagingData = true
+			a.DataMessage.Set("恢复失败：" + taskErr.Error())
+			a.ManagingData.Set(true)
 		}
 	}})
 	if ok {
-		a.Restoring, a.RestoreBackup = false, ""
+		a.Restoring.Set(false)
+		a.RestoreBackup = ""
 	}
 }
 
 // resetToEmptyQuery clears what described the library that was just replaced.
 func (a *App) resetToEmptyQuery() {
 	a.Query = domain.Query{}
-	a.Keyword, a.appliedKeyword, a.lastKeyword = "", "", ""
+	a.Keyword.Set("")
+	a.appliedKeyword = ""
 	a.shownKeyword = ""
-	a.Chosen, a.Detail, a.DetailCollections, a.DetailTags = "", nil, nil, nil
-	a.chosenRow = -1
-	a.chosenGrid = -1
-	a.List.Selected = nil
-	a.Grid.Selected = nil
+	a.Chosen.Set("")
+	a.Detail, a.DetailCollections, a.DetailTags = nil, nil, nil
+	a.detailFor = ""
+	a.syncFilters()
 	a.EditTarget = ""
 	a.Thumbs.reset()
+	a.thumbs = nil
 	a.Items = nil
 	a.Next, a.More = nil, false
-	a.Open = nil
+	a.open = nil
+	a.bump()
 }
 
 // backupLibrary asks for a target and writes the backup in the background.
 func (a *App) backupLibrary() {
 	choose, library := a.ChooseSave, a.Library
 	if choose == nil || library == nil {
-		a.DataMessage = "当前环境不能保存备份"
+		a.DataMessage.Set("当前环境不能保存备份")
 		return
 	}
 	var target string
 	var taskErr error
-	a.Maintaining = "正在备份收藏库"
+	a.Maintaining.Set("正在备份收藏库")
 	a.start(Task{Label: "备份收藏库", Run: func(ctx context.Context) error {
 		path, err := choose(service.DefaultBackupName(library.Now()))
 		if err != nil {
@@ -264,14 +268,14 @@ func (a *App) backupLibrary() {
 		return taskErr
 	}, After: func() {
 		if target != "" {
-			a.DataMessage = "已备份到 " + target
-			a.ManagingData = true
+			a.DataMessage.Set("已备份到 " + target)
+			a.ManagingData.Set(true)
 		}
 	}, Finally: func() {
-		a.Maintaining = ""
+		a.Maintaining.Set("")
 		if taskErr != nil {
-			a.DataMessage = "备份失败：" + taskErr.Error()
-			a.ManagingData = true
+			a.DataMessage.Set("备份失败：" + taskErr.Error())
+			a.ManagingData.Set(true)
 		}
 	}})
 }
@@ -280,12 +284,12 @@ func (a *App) backupLibrary() {
 func (a *App) exportLibrary(suffix string) {
 	choose, library := a.ChooseSave, a.Library
 	if choose == nil || library == nil {
-		a.DataMessage = "当前环境不能保存导出文件"
+		a.DataMessage.Set("当前环境不能保存导出文件")
 		return
 	}
 	var target string
 	var taskErr error
-	a.Maintaining = "正在导出收藏库"
+	a.Maintaining.Set("正在导出收藏库")
 	a.start(Task{Label: "导出收藏库", Run: func(ctx context.Context) error {
 		path, err := choose(service.DefaultExportName(library.Now(), suffix))
 		if err != nil {
@@ -304,14 +308,14 @@ func (a *App) exportLibrary(suffix string) {
 		return taskErr
 	}, After: func() {
 		if target != "" {
-			a.DataMessage = "已导出到 " + target
-			a.ManagingData = true
+			a.DataMessage.Set("已导出到 " + target)
+			a.ManagingData.Set(true)
 		}
 	}, Finally: func() {
-		a.Maintaining = ""
+		a.Maintaining.Set("")
 		if taskErr != nil {
-			a.DataMessage = "导出失败：" + taskErr.Error()
-			a.ManagingData = true
+			a.DataMessage.Set("导出失败：" + taskErr.Error())
+			a.ManagingData.Set(true)
 		}
 	}})
 }

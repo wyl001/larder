@@ -3,151 +3,128 @@ package ui
 import (
 	"github.com/wyl001/larder/internal/domain"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
-
-// themeTokens carries the theme and the few product colors MyGo's Theme has
-// no field for. They are computed once per frame from the system appearance,
-// so both windows follow the desktop without a settings page.
-type themeTokens struct {
-	Theme       *ui.Theme
-	Sidebar     ui.Color
-	Inspector   ui.Color
-	Chip        ui.Color
-	Hairline    ui.Color
-	TextFaint   ui.Color
-	RowHover    ui.Color
-	AccentSoft  ui.Color
-	SuccessSoft ui.Color
-	WarningSoft ui.Color
-	DangerSoft  ui.Color
-}
 
 const brandAccent = "#4F5BD5"
 const brandViolet = "#8B5CF6"
 
-// applyProductTheme installs the Larder palette on the window and
-// returns the extra tokens. The system's dark mode, high contrast and text
-// scale still apply through WithPreferences; the brand accent stays fixed so
-// both windows look like one product.
-func applyProductTheme(c *ui.Context) themeTokens {
-	tokens := paletteFor(c.Theme(), c.Theme().Dark, c.Preferences())
-	c.SetTheme(tokens.Theme)
-	return tokens
+// palette holds the few product colors MyGo's theme has no field for: the
+// panes' own surfaces, the hairlines between them, and the soft tints behind
+// chips and status labels. They are adaptive pairs, so both windows follow the
+// desktop's appearance without a settings page, and they resolve against the
+// window's theme as they paint rather than when the view is made.
+var palette = struct {
+	Sidebar     s.Color
+	Inspector   s.Color
+	Chip        s.Color
+	Hairline    s.Color
+	TextFaint   s.Color
+	RowHover    s.Color
+	AccentSoft  s.Color
+	SuccessSoft s.Color
+	WarningSoft s.Color
+	DangerSoft  s.Color
+}{
+	Sidebar:     s.LightDark(s.Hex("#ECECE6"), s.Hex("#111410")),
+	Inspector:   s.LightDark(s.Hex("#FBFBF8"), s.Hex("#1B1F1A")),
+	Chip:        s.LightDark(s.Hex("#F0F0EA"), s.Hex("#272C26")),
+	Hairline:    s.LightDark(s.Hex("#E5E5DD"), s.Hex("#2B3029")),
+	TextFaint:   s.LightDark(s.Hex("#9A9C95"), s.Hex("#858C81")),
+	RowHover:    s.LightDark(s.Hex("#F0F0EA"), s.Hex("#252A24")),
+	AccentSoft:  s.Hex(brandAccent).Alpha(0.13),
+	SuccessSoft: s.LightDark(s.Hex("#2F7B58"), s.Hex("#78C69C")).Alpha(0.12),
+	WarningSoft: s.LightDark(s.Hex("#A66A16"), s.Hex("#D6A85C")).Alpha(0.13),
+	DangerSoft:  s.LightDark(s.Hex("#B5473F"), s.Hex("#E07E76")).Alpha(0.12),
 }
 
-// paletteFor is the pure part of the theme: tests use it to check contrast
-// without a window, and applyProductTheme uses it for both windows.
-func paletteFor(base *ui.Theme, dark bool, prefs ...ui.Preferences) themeTokens {
-	copied := *base
-	copied.FontSize = 13
-	copied.Spacing = 4
-	copied.Radius = 10
-	copied.ScrollbarWidth = 8
-
-	t := copied.WithAccent(ui.Hex(brandAccent))
+// productTheme is the Larder look for one appearance: MyGo's theme with the
+// product's type scale, corners and colors. The brand accent stays fixed so
+// both windows look like one product, and white text sits on it, because
+// selected rows and primary buttons use it as a fill.
+func productTheme(dark bool, prefs ...ui.Preferences) *ui.Theme {
+	base := ui.LightTheme()
+	if dark {
+		base = ui.DarkTheme()
+	}
+	t := *base
+	t.FontSize = 13
+	t.Spacing = 4
+	t.Radius = 10
+	t.ScrollbarWidth = 8
+	t = *t.WithAccent(s.Hex(brandAccent))
+	t.AccentText = s.Hex("#FFFFFF")
+	if dark {
+		t.Background = s.Hex("#171A16")
+		t.Surface = s.Hex("#20241F")
+		t.SurfaceHover = s.Hex("#282D27")
+		t.SurfacePressed = s.Hex("#30362E")
+		t.Border = s.Hex("#373D33")
+		t.Text = s.Hex("#F2F3ED")
+		t.TextMuted = s.Hex("#A9B0A4")
+		t.Danger = s.Hex("#E07E76")
+		t.Warning = s.Hex("#D6A85C")
+		t.Success = s.Hex("#78C69C")
+		t.Scrollbar = s.RGBA(255, 255, 255, 0.26)
+	} else {
+		t.Background = s.Hex("#F5F5F1")
+		t.Surface = s.Hex("#FFFFFF")
+		t.SurfaceHover = s.Hex("#F0F0EA")
+		t.SurfacePressed = s.Hex("#E6E6DE")
+		t.Border = s.Hex("#DCDCD3")
+		t.Text = s.Hex("#1C1E1A")
+		t.TextMuted = s.Hex("#6F736B")
+		t.Danger = s.Hex("#B5473F")
+		t.Warning = s.Hex("#A66A16")
+		t.Success = s.Hex("#2F7B58")
+		t.Scrollbar = s.RGBA(28, 30, 26, 0.22)
+	}
 	if len(prefs) > 0 {
-		t = t.WithPreferences(prefs[0]).WithAccent(ui.Hex(brandAccent))
+		// The window's own theme does not follow the desktop's settings by
+		// itself, so the text scale, the high contrast border and the
+		// accent's contrast are applied here.
+		t = *t.WithPreferences(prefs[0])
+		t.AccentText = s.Hex("#FFFFFF")
+		if prefs[0].HighContrast {
+			t.Focus.A = 255
+		}
 	}
-	// The accent is a deep blue in both appearances: selected rows and
-	// primary buttons use it as a fill, so their text must be light. The
-	// system accent may be a pale color, and WithAccent derives near-black
-	// text for those; override the derived text to the brand's.
-	t.AccentText = ui.Hex("#FFFFFF")
-	if dark {
-		t.Background = ui.Hex("#171A16")
-		t.Surface = ui.Hex("#20241F")
-		t.SurfaceHover = ui.Hex("#282D27")
-		t.SurfacePressed = ui.Hex("#30362E")
-		t.Border = ui.Hex("#373D33")
-		t.Text = ui.Hex("#F2F3ED")
-		t.TextMuted = ui.Hex("#A9B0A4")
-		t.Danger = ui.Hex("#E07E76")
-		t.Warning = ui.Hex("#D6A85C")
-		t.Success = ui.Hex("#78C69C")
-		t.Scrollbar = ui.RGBA(255, 255, 255, 0.26)
-	} else {
-		t.Background = ui.Hex("#F5F5F1")
-		t.Surface = ui.Hex("#FFFFFF")
-		t.SurfaceHover = ui.Hex("#F0F0EA")
-		t.SurfacePressed = ui.Hex("#E6E6DE")
-		t.Border = ui.Hex("#DCDCD3")
-		t.Text = ui.Hex("#1C1E1A")
-		t.TextMuted = ui.Hex("#6F736B")
-		t.Danger = ui.Hex("#B5473F")
-		t.Warning = ui.Hex("#A66A16")
-		t.Success = ui.Hex("#2F7B58")
-		t.Scrollbar = ui.RGBA(28, 30, 26, 0.22)
-	}
-	if len(prefs) > 0 && prefs[0].HighContrast {
-		t.Focus.A = 255
-	}
+	return &t
+}
 
-	tokens := themeTokens{
-		Theme:       t,
-		AccentSoft:  t.Accent.Alpha(0.13),
-		SuccessSoft: t.Success.Alpha(0.12),
-		WarningSoft: t.Warning.Alpha(0.13),
-		DangerSoft:  t.Danger.Alpha(0.12),
-	}
-	if dark {
-		tokens.Sidebar = ui.Hex("#111410")
-		tokens.Inspector = ui.Hex("#1B1F1A")
-		tokens.Chip = ui.Hex("#272C26")
-		tokens.Hairline = ui.Hex("#2B3029")
-		tokens.TextFaint = ui.Hex("#858C81")
-		tokens.RowHover = ui.Hex("#252A24")
-	} else {
-		tokens.Sidebar = ui.Hex("#ECECE6")
-		tokens.Inspector = ui.Hex("#FBFBF8")
-		tokens.Chip = ui.Hex("#F0F0EA")
-		tokens.Hairline = ui.Hex("#E5E5DD")
-		tokens.TextFaint = ui.Hex("#9A9C95")
-		tokens.RowHover = ui.Hex("#F0F0EA")
-	}
-	return tokens
+// installProductTheme puts both appearances on the window and keeps them in
+// step with the desktop's accessibility settings. It is one effect, so the
+// theme is installed before the first element is made and again when the
+// preferences change.
+func installProductTheme(c *ui.Context) {
+	ui.Effect(func() {
+		prefs := c.Preferences()
+		c.SetThemes(productTheme(false, prefs), productTheme(true, prefs))
+	})
 }
 
 // typeVisual returns the icon, foreground and soft background of a resource
 // type. A type color is never the only signal: callers show the type name
 // beside it.
-func typeVisual(t themeTokens, typ domain.Type) (*ui.SVG, ui.Color, ui.Color) {
-	dark := t.Theme.Dark
+func typeVisual(typ domain.Type) (*ui.SVG, s.Color, s.Color) {
 	var name string
-	var fg ui.Color
+	var fg s.Color
 	switch typ {
 	case domain.TypeFile:
-		name, fg = "file-text", ui.Hex("#5B6B8C")
-		if dark {
-			fg = ui.Hex("#AEBBDD")
-		}
+		name, fg = "file-text", s.LightDark(s.Hex("#5B6B8C"), s.Hex("#AEBBDD"))
 	case domain.TypeFolder:
-		name, fg = "folder", ui.Hex("#A8792C")
-		if dark {
-			fg = ui.Hex("#D8B46B")
-		}
+		name, fg = "folder", s.LightDark(s.Hex("#A8792C"), s.Hex("#D8B46B"))
 	case domain.TypeURL:
-		name, fg = "globe", ui.Hex("#3B7EA1")
-		if dark {
-			fg = ui.Hex("#8CC5E2")
-		}
+		name, fg = "globe", s.LightDark(s.Hex("#3B7EA1"), s.Hex("#8CC5E2"))
 	case domain.TypeGitRepo:
-		name, fg = "git-branch", ui.Hex("#7A5AA6")
-		if dark {
-			fg = ui.Hex("#C0A3E8")
-		}
+		name, fg = "git-branch", s.LightDark(s.Hex("#7A5AA6"), s.Hex("#C0A3E8"))
 	case domain.TypeImage:
-		name, fg = "image", ui.Hex("#A24B76")
-		if dark {
-			fg = ui.Hex("#E19CBE")
-		}
+		name, fg = "image", s.LightDark(s.Hex("#A24B76"), s.Hex("#E19CBE"))
 	case domain.TypeVideo:
-		name, fg = "film", ui.Hex("#2F7B73")
-		if dark {
-			fg = ui.Hex("#8FD1C8")
-		}
+		name, fg = "film", s.LightDark(s.Hex("#2F7B73"), s.Hex("#8FD1C8"))
 	default:
-		name, fg = "layers", t.Theme.TextMuted
+		name, fg = "layers", s.Palette.TextMuted
 	}
 	return icon(name), fg, fg.Alpha(0.12)
 }

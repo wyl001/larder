@@ -83,25 +83,21 @@ func savePreferences(path string, prefs workspacePreferences) error {
 	return os.Rename(tmp, path)
 }
 
-// ensureUIState supplies the defaults for tests and for the first frame
-// before the user data directory is known.
+// ensureUIState marks the window's preferences as settled. The defaults are
+// the signals' own values (ensureSignals), so this writes nothing while a view
+// is being made; a loaded preference file has already set them.
 func (a *App) ensureUIState() {
-	if a.uiStateReady {
-		return
-	}
-	prefs := defaultPreferences()
-	a.ViewMode = prefs.ViewMode
-	a.InspectorOpen = prefs.InspectorOpen
 	a.uiStateReady = true
 }
 
 // LoadUIPreferences reads the window's view mode and inspector preference.
 // A missing or damaged file leaves the defaults in place.
 func (a *App) LoadUIPreferences(path string) {
+	a.ensureSignals()
 	prefs := loadPreferences(path)
 	a.PrefsPath = path
-	a.ViewMode = prefs.ViewMode
-	a.InspectorOpen = prefs.InspectorOpen
+	a.ViewMode.Set(prefs.ViewMode)
+	a.InspectorOpen.Set(prefs.InspectorOpen)
 	a.uiStateReady = true
 }
 
@@ -113,21 +109,21 @@ func (a *App) saveUIPreferences() {
 	// The file is a few hundred bytes. Saving it here, on the main thread,
 	// keeps two quick toggles from racing on the same temporary file and
 	// arriving out of order; the write is not on any typing path.
-	prefs := workspacePreferences{ViewMode: a.ViewMode, InspectorOpen: a.InspectorOpen}
+	prefs := workspacePreferences{ViewMode: a.ViewMode.Peek(), InspectorOpen: a.InspectorOpen.Peek()}
 	if err := savePreferences(path, prefs); err != nil {
 		log.Printf("保存界面偏好失败：%v", err)
 	}
 }
 
 func (a *App) toggleViewMode(mode ViewMode) {
-	if a.ViewMode == mode {
+	if a.ViewMode.Peek() == mode {
 		return
 	}
-	a.ViewMode = mode
+	a.ViewMode.Set(mode)
 	a.saveUIPreferences()
 }
 
 func (a *App) toggleInspector() {
-	a.InspectorOpen = !a.InspectorOpen
+	a.InspectorOpen.Set(!a.InspectorOpen.Peek())
 	a.saveUIPreferences()
 }
