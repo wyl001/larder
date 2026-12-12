@@ -21,25 +21,25 @@ func TestListGridToggleKeepsQueryAndSelection(t *testing.T) {
 	waitIdle(t, h)
 
 	h.clickFrame(t, "网格视图")
-	if h.app.ViewMode != ViewModeGrid {
-		t.Fatalf("没有切到网格：%v", h.app.ViewMode)
+	if h.app.ViewMode.Peek() != ViewModeGrid {
+		t.Fatalf("没有切到网格：%v", h.app.ViewMode.Peek())
 	}
 	if h.app.Query.Keyword != "切换" || len(h.app.Items) != 2 {
 		t.Fatalf("切换视图改变了查询：%+v items=%d", h.app.Query, len(h.app.Items))
 	}
-	if h.app.Chosen != target {
-		t.Errorf("切换视图改变了选中：%q，预期 %q", h.app.Chosen, target)
+	if h.app.Chosen.Peek() != target {
+		t.Errorf("切换视图改变了选中：%q，预期 %q", h.app.Chosen.Peek(), target)
 	}
 	if !h.tester.HasText("切换甲.txt") || !h.tester.HasText("切换乙.txt") {
 		t.Errorf("网格没有显示记录：%q", h.tester.Texts())
 	}
 
 	h.clickFrame(t, "列表视图")
-	if h.app.ViewMode != ViewModeList {
-		t.Fatalf("没有切回列表：%v", h.app.ViewMode)
+	if h.app.ViewMode.Peek() != ViewModeList {
+		t.Fatalf("没有切回列表：%v", h.app.ViewMode.Peek())
 	}
-	if h.app.Query.Keyword != "切换" || h.app.Chosen != target {
-		t.Errorf("切回列表后状态丢失：%+v chosen=%q", h.app.Query, h.app.Chosen)
+	if h.app.Query.Keyword != "切换" || h.app.Chosen.Peek() != target {
+		t.Errorf("切回列表后状态丢失：%+v chosen=%q", h.app.Query, h.app.Chosen.Peek())
 	}
 }
 

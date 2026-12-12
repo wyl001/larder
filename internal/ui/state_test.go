@@ -54,8 +54,8 @@ func TestViewModeAndInspectorPreferencesPersist(t *testing.T) {
 	h.app.Reload()
 	waitIdle(t, h)
 	h.clickFrame(t, "网格视图")
-	if h.app.ViewMode != ViewModeGrid {
-		t.Fatalf("视图没有切到网格：%v", h.app.ViewMode)
+	if h.app.ViewMode.Peek() != ViewModeGrid {
+		t.Fatalf("视图没有切到网格：%v", h.app.ViewMode.Peek())
 	}
 	// A grid card does not choose on a single click in this test path; choose
 	// the record through the service-backed list so the inspector exists.
@@ -66,7 +66,7 @@ func TestViewModeAndInspectorPreferencesPersist(t *testing.T) {
 	h.app.selectResource(page.Resources[0].ID)
 	waitIdle(t, h)
 	h.clickFrame(t, "折叠")
-	if h.app.InspectorOpen {
+	if h.app.InspectorOpen.Peek() {
 		t.Fatal("检查器没有折叠")
 	}
 	deadline := time.Now().Add(2 * time.Second)
@@ -83,7 +83,7 @@ func TestViewModeAndInspectorPreferencesPersist(t *testing.T) {
 		t.Errorf("折叠后没有重新打开的入口：%q", h.tester.Texts())
 	}
 	h.clickFrame(t, "显示详情")
-	if !h.app.InspectorOpen {
+	if !h.app.InspectorOpen.Peek() {
 		t.Fatal("检查器没有重新打开")
 	}
 }

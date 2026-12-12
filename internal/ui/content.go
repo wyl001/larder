@@ -7,29 +7,61 @@ import (
 
 	"github.com/wyl001/larder/internal/domain"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+)
+
+// Shared styles of the work area, decoded once: a page of a thousand rows
+// costs what one of ten costs.
+var (
+	contentStyle     = s.Of(s.Grow(1), s.Height(s.Fill), s.Background(s.Palette.Background))
+	headerStyle      = s.Of(s.Height(72), s.Padding(20, 24), s.Gap(16), s.Align(s.Center))
+	titleStyle       = s.Of(s.FontSize(23), s.FontWeight(s.Semibold), s.NoWrap(true))
+	subtitleStyle    = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+	searchBarStyle   = s.Of(s.Padding(4, 24), s.Gap(8))
+	searchFieldStyle = s.Of(
+		s.Padding(7, 11), s.Radius(9), s.Background(s.Palette.Surface),
+		s.BorderWidth(1), s.Grow(1), s.MaxWidth(560),
+	)
+	viewToggleStyle      = s.Of(s.Padding(2), s.Radius(9), s.Background(palette.Chip), s.Gap(1))
+	viewToggleButtonBase = s.Of(s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center), s.Radius(7),
+		s.Hover(s.Background(palette.RowHover)))
+	listRowStyle  = s.Of(s.Height(54), s.Padding(0, 10), s.Gap(10), s.Align(s.Center))
+	listStyle     = s.Of(s.Grow(1), s.Padding(12, 24), s.Gap(2))
+	gridStyle     = s.Of(s.Grow(1), s.Padding(12, 24))
+	gridCardStyle = s.Of(
+		s.Width(s.Fill), s.Height(s.Fill), s.Padding(8), s.Radius(12),
+		s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(palette.Hairline),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+	)
+	emptyStateStyle  = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(0, 0, 40, 0))
+	skeletonRowStyle = s.Of(s.Height(56), s.Padding(8), s.Radius(10), s.Background(palette.Chip), s.Gap(10))
+	skeletonBoxStyle = s.Of(s.Background(s.Palette.Surface))
+	statusBarStyle   = s.Of(s.Padding(0, 24, 6, 24), s.Gap(8))
 )
 
 // content draws the work area: title, the one search entry, filters, and the
 // list or grid. It is the visual center of the window.
-func (a *App) content(c *ui.Context, t themeTokens) {
-	ui.Column(c).Grow(1).FillHeight().Background(t.Theme.Background).Children(func() {
-		a.contentHeader(c, t)
-		a.searchBar(c, t)
-		if a.hasFilters() {
-			a.activeFilters(c, t)
-		}
-		a.feedback(c, t)
-		ui.Column(c).Grow(1).Children(func() {
-			a.contentBody(c, t)
+func (a *App) content() {
+	ui.Column().Style(contentStyle).Children(func() {
+		a.contentHeader()
+		a.searchBar()
+		// The chips of the active filters come and go with the condition,
+		// which is what Show is for: a plain if would decide once.
+		ui.Show(a.bound(a.hasFilters), func() {
+			a.activeFilters()
 		})
-		if a.hasMore() {
-			ui.Row(c).Justify(ui.Center).Padding(0, 0, 12, 0).Children(func() {
-				if ui.Button(c, "加载更多").Disabled(a.Searching || a.Busy).Clicked() {
+		a.feedback()
+		ui.Box().Style(s.Grow(1)).Children(func() {
+			a.contentBody()
+		})
+		ui.Show(a.bound(a.hasMore), func() {
+			ui.Row().Style(s.Justify(s.Center), s.Padding(0, 0, 12, 0)).Children(func() {
+				ui.Button("加载更多").Disabled(func() bool { return a.Searching.Get() || a.Busy.Get() }).OnClick(func() {
 					a.loadMore()
-				}
+				})
 			})
-		}
+		})
 	})
 }
 
@@ -43,7 +75,7 @@ func (a *App) pageTitle() string {
 		return "#" + a.tagName(a.Query.TagID)
 	case a.Query.Type != "" || a.Query.CollectionID != "" || a.Query.TagID != "":
 		return "筛选结果"
-	case strings.TrimSpace(a.Keyword) != "":
+	case strings.TrimSpace(a.Keyword.Get()) != "":
 		return "搜索结果"
 	default:
 		return "全部资源"
@@ -51,52 +83,63 @@ func (a *App) pageTitle() string {
 }
 
 func (a *App) pageSubtitle() string {
-	if strings.TrimSpace(a.Keyword) == "" && !a.hasFilters() {
+	if strings.TrimSpace(a.Keyword.Get()) == "" && !a.hasFilters() {
 		return fmt.Sprintf("共 %d 个资源", a.Counts.Total)
 	}
 	return a.resultSummary()
 }
 
-func (a *App) contentHeader(c *ui.Context, t themeTokens) {
-	ui.Row(c).Height(72).Padding(20, 24).Gap(16).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			title := a.pageTitle()
-			if strings.TrimSpace(a.Keyword) != "" && a.Query.Type == "" && a.Query.CollectionID == "" && a.Query.TagID == "" {
-				title = "搜索结果"
+func (a *App) contentHeader() {
+	ui.Row().Style(headerStyle).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+			ui.Text(a.bound(func() string {
+				// The title follows both the query and the text being typed:
+				// a keyword with no filter is called a search result, and
+				// nothing else is.
+				if strings.TrimSpace(a.Keyword.Get()) != "" && a.Query.Type == "" && a.Query.CollectionID == "" && a.Query.TagID == "" {
+					return "搜索结果"
+				}
+				return a.pageTitle()
+			})).Style(titleStyle)
+			subtitle := a.bound(a.pageSubtitle)
+			if a.Searching != nil {
+				searching := a.Searching
+				subtitle = func() string {
+					if searching.Get() && (a.searchSlow() || !a.shownPage) {
+						return "正在搜索…"
+					}
+					return a.bound(a.pageSubtitle)()
+				}
 			}
-			ui.Text(c, title).FontSize(23).FontWeight(600).SingleLine()
-			subtitle := a.pageSubtitle()
-			if a.Searching && (a.searchSlow(c.Now()) || !a.shownPage) {
-				subtitle = "正在搜索…"
-			}
-			ui.Text(c, subtitle).FontSize(12).TextColor(t.Theme.TextMuted).SingleLine()
+			ui.Text(subtitle).Style(subtitleStyle)
 		})
-		if a.Detail != nil && !a.InspectorOpen {
-			if b := iconButton(c, t, "panel-right", "显示详情"); b.Clicked() {
-				a.toggleInspector()
-			}
-		}
-		a.viewToggle(c, t)
-		a.addButton(c, t)
-		more := iconButton(c, t, "ellipsis", "更多操作")
+		ui.Show(a.bound(func() bool {
+			return a.Detail != nil && !a.InspectorOpen.Get()
+		}), func() {
+			b := iconButton("panel-right", "显示详情")
+			b.OnClick(func() { a.toggleInspector() })
+		})
+		a.viewToggle()
+		a.addButton()
+		more := iconButton("ellipsis", "更多操作")
 		more.PopoverMenuButton(func(m *ui.Menu) {
-			if m.Item("数据管理…").Disabled(a.Busy || a.Maintaining != "").Chosen() {
-				a.DataMessage = ""
-				a.ManagingData = true
-			}
-			if m.Item("快速收藏").Disabled(a.Quick == nil || a.OpenQuick == nil).Chosen() {
+			m.Item("数据管理…").Disabled(a.Busy.Peek() || a.Maintaining.Peek() != "").OnClick(func() {
+				a.DataMessage.Set("")
+				a.ManagingData.Set(true)
+			})
+			m.Item("快速收藏").Disabled(a.Quick == nil || a.OpenQuick == nil).OnClick(func() {
 				a.OpenQuick()
-			}
+			})
 			m.Separator()
-			if m.Item("重新加载").Disabled(a.Searching || a.Busy).Chosen() {
+			m.Item("重新加载").Disabled(a.Searching.Peek() || a.Busy.Peek()).OnClick(func() {
 				a.reload()
-			}
+			})
 		})
 	})
 }
 
-func (a *App) viewToggle(c *ui.Context, t themeTokens) {
-	ui.Row(c).Padding(2).Radius(9).Background(t.Chip).Gap(1).Children(func() {
+func (a *App) viewToggle() {
+	ui.Row().Style(viewToggleStyle).Children(func() {
 		for _, mode := range []struct {
 			mode ViewMode
 			icon string
@@ -105,102 +148,141 @@ func (a *App) viewToggle(c *ui.Context, t themeTokens) {
 			{ViewModeList, "list", "列表视图"},
 			{ViewModeGrid, "layout-grid", "网格视图"},
 		} {
-			b := ui.ButtonBase(c).Label(mode.name).Size(28, 28).Center().Radius(7)
-			if a.ViewMode == mode.mode {
-				b.Background(t.Theme.Surface)
-			} else if b.Hovered() {
-				b.Background(t.RowHover)
-			}
+			mode := mode
+			b := ui.ButtonBase().Label(mode.name)
+			b.Style(viewToggleButtonBase,
+				s.When(func() bool { return a.ViewMode.Get() == mode.mode }, s.Background(s.Palette.Surface)))
 			b.Children(func() {
-				col := t.Theme.TextMuted
-				if a.ViewMode == mode.mode {
-					col = t.Theme.Accent
-				}
-				ui.Icon(c, icon(mode.icon)).Size(16, 16).TextColor(col)
+				col := s.Palette.TextMuted
+				ui.Icon(icon(mode.icon)).Style(
+					s.Width(16), s.Height(16),
+					s.TextColor(func() s.Color {
+						if a.ViewMode.Get() == mode.mode {
+							return s.Palette.Accent
+						}
+						return col
+					}),
+				)
 			})
-			if b.Clicked() {
-				a.toggleViewMode(mode.mode)
-			}
+			b.OnClick(func() { a.toggleViewMode(mode.mode) })
 		}
 	})
 }
 
-func (a *App) addButton(c *ui.Context, t themeTokens) ui.Element {
-	b := primaryAction(c, "添加", "plus")
+func (a *App) addButton() ui.Element {
+	b := primaryAction("添加", "plus")
 	b.PopoverMenuButton(a.buildAddMenu)
 	return b
 }
 
-func (a *App) searchBar(c *ui.Context, t themeTokens) {
+func (a *App) searchBar() {
+	c := ui.Current()
 	mod := ui.Ctrl
 	if runtime.GOOS == "darwin" {
 		mod = ui.Cmd
 	}
-	if c.Shortcut(mod, ui.KeyF) {
-		a.SearchHandle.Focus(c)
-	}
-	ui.Row(c).Padding(4, 24).Gap(8).Children(func() {
-		search := ui.SearchField(c, &a.Keyword).
-			Label("搜索收藏").
-			Placeholder("搜索名称、路径、网址或备注").
-			Tooltip("按 "+searchHint()+" 聚焦搜索").
-			Padding(7, 11).Radius(9).
-			Background(t.Theme.Surface).Border(1, t.Theme.Border).
-			Grow(1).MaxWidth(560)
-		search.Bind(&a.SearchHandle)
-		if a.Keyword != a.lastKeyword {
-			a.lastKeyword = a.Keyword
-			a.typingAt = c.Now()
+	ui.Shortcut(mod, ui.KeyF, func() {
+		if a.Search.Valid() {
+			a.Search.Focus()
 		}
-		ui.Spacer(c)
-		filter := ui.Button(c, "").Label("筛选").Padding(6, 10).Radius(8).Gap(6)
-		if a.hasFilters() {
-			filter.Border(1, t.Theme.Accent.Alpha(0.45))
-		} else {
-			filter.Border(1, t.Theme.Border)
-		}
+	})
+	ui.Row().Style(searchBarStyle).Children(func() {
+		search := ui.SearchField(a.Keyword).
+			Placeholder("搜索名称、路径、网址或备注").Label("搜索收藏").
+			Tooltip("按 " + searchHint() + " 聚焦搜索").Style(searchFieldStyle)
+		search.Ref(&a.Search)
+		ui.Spacer()
+		filter := ui.Button("").Label("筛选").Style(
+			s.Padding(6, 10), s.Radius(8), s.Gap(6),
+			s.BorderWidth(1),
+			s.BorderColor(func() s.Color {
+				if a.hasFilters() {
+					return s.Palette.Accent.Alpha(0.45)
+				}
+				return s.Palette.Border
+			}),
+		)
 		filter.Children(func() {
-			ui.Icon(c, icon("sliders-horizontal")).Size(15, 15).TextColor(t.Theme.TextMuted)
-			ui.Text(c, "筛选").FontSize(12).TextColor(t.Theme.TextMuted)
-			if n := a.activeFilterCount(); n > 0 {
-				ui.Badge(c, fmt.Sprint(n)).Background(t.Theme.Accent).TextColor(t.Theme.AccentText)
-			}
+			ui.Icon(icon("sliders-horizontal")).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.TextMuted))
+			ui.Text("筛选").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			ui.Show(a.bound(func() bool { return a.activeFilterCount() > 0 }), func() {
+				ui.Badge(a.bound(func() string { return fmt.Sprint(a.activeFilterCount()) })).Style(
+					s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText),
+				)
+			})
 		})
-		if filter.Clicked() {
-			a.FilterOpen = !a.FilterOpen
-		}
-		ui.Text(c, searchHint()).FontSize(10).TextColor(t.TextFaint)
-		ui.PopoverBase(c, filter, &a.FilterOpen, func(panel ui.Element) {
-			panel.Padding(14).Radius(12).Background(t.Theme.Surface).Border(1, t.Theme.Border).
-				Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.16)).Children(func() {
-				ui.Text(c, "筛选").FontSize(14).FontWeight(600)
-				ui.Text(c, "条件之间取交集，可与关键词一起使用。").FontSize(11).TextColor(t.Theme.TextMuted)
-				filterSelect(c, a, "类型", a.typeChoices(), &a.Query.Type)
-				filterSelect(c, a, "集合", a.collectionChoices(), &a.Query.CollectionID)
-				filterSelect(c, a, "标签", a.tagChoices(), &a.Query.TagID)
-				ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-					if a.hasFilters() {
-						if ui.Button(c, "清除全部").Clicked() {
+		filter.OnClick(func() {
+			a.FilterOpen.Set(!a.FilterOpen.Peek())
+		})
+		ui.Text(searchHint()).Style(s.FontSize(10), s.TextColor(palette.TextFaint))
+		ui.PopoverBase(filter, a.FilterOpen, func(panel ui.Element) {
+			panel.Style(
+				s.Padding(14), s.Radius(12), s.Background(s.Palette.Surface),
+				s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+				s.Shadow(s.BoxShadow{Y: 10, Blur: 28, Color: s.RGBA(0, 0, 0, 0.16)}),
+			)
+			panel.Children(func() {
+				ui.Text("筛选").Style(s.FontSize(14), s.FontWeight(s.Semibold))
+				ui.Text("条件之间取交集，可与关键词一起使用。").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+				a.filterSelect("类型", "type", a.typeChoices(), a.typeFilterSignal())
+				a.filterSelect("集合", "collection", a.collectionChoices(), a.collectionFilterSignal())
+				a.filterSelect("标签", "tag", a.tagChoices(), a.tagFilterSignal())
+				ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+					ui.Show(a.bound(a.hasFilters), func() {
+						ui.Button("清除全部").OnClick(func() {
 							a.chooseNothing()
-						}
-					}
-					if ui.Button(c, "完成").Clicked() {
-						a.FilterOpen = false
-					}
+						})
+					})
+					ui.Button("完成").OnClick(func() {
+						a.FilterOpen.Set(false)
+					})
 				})
 			})
 		})
 	})
-	// A paused keyword starts its query from a frame after the pause: the
-	// request is repeated every frame until it is due, so a rebuild caused by
-	// something else cannot lose it.
-	if a.keywordPending() {
-		if wait := queryPause - c.Now().Sub(a.typingAt); wait > 0 {
-			c.After(wait)
-		} else {
-			a.startSearch()
+	// A paused keyword starts its query once the pause ended, in the frame
+	// the timer wakes rather than in whichever repaint happens next. A Watch
+	// is where a change may start work: its apply runs as a handler does.
+	ui.Watch(func() string { return strings.TrimSpace(a.Keyword.Get()) }, func(current, prev string) {
+		if current == prev {
+			return
 		}
+		a.typingAt = c.Now()
+		if a.typingTimer != nil {
+			a.typingTimer()
+		}
+		a.typingTimer = c.After(queryPause, func() {
+			a.typingTimer = nil
+			if a.keywordPending() {
+				a.startSearch()
+				a.bump()
+			}
+		})
+	})
+}
+
+// typeFilterSignal, collectionFilterSignal and tagFilterSignal are the query's
+// dimensions as selectors bind them. They are written from the query, so a
+// choice made in the navigation shows in the popover too.
+func (a *App) typeFilterSignal() *ui.Signal[string] {
+	if a.typeFilter == nil {
+		a.typeFilter = ui.NewSignal(string(a.Query.Type))
 	}
+	return a.typeFilter
+}
+
+func (a *App) collectionFilterSignal() *ui.Signal[string] {
+	if a.collectionFilter == nil {
+		a.collectionFilter = ui.NewSignal(a.Query.CollectionID)
+	}
+	return a.collectionFilter
+}
+
+func (a *App) tagFilterSignal() *ui.Signal[string] {
+	if a.tagFilter == nil {
+		a.tagFilter = ui.NewSignal(a.Query.TagID)
+	}
+	return a.tagFilter
 }
 
 func (a *App) activeFilterCount() int {
@@ -214,284 +296,307 @@ func (a *App) activeFilterCount() int {
 	if a.Query.TagID != "" {
 		count++
 	}
-	if strings.TrimSpace(a.Keyword) != "" {
+	if strings.TrimSpace(a.Keyword.Get()) != "" {
 		count++
 	}
 	return count
 }
 
-func (a *App) activeFilters(c *ui.Context, t themeTokens) {
-	ui.Row(c).Padding(0, 24, 4, 24).Gap(6).Wrap().Children(func() {
-		if a.Query.Type != "" {
-			removableChip(c, t, "类型："+a.Query.Type.String(), "移除类型筛选", func() { a.clearFilter("type") })
-		}
-		if a.Query.CollectionID != "" {
-			removableChip(c, t, "集合："+a.collectionName(a.Query.CollectionID), "移除集合筛选", func() { a.clearFilter("collection") })
-		}
-		if a.Query.TagID != "" {
-			removableChip(c, t, "标签：#"+a.tagName(a.Query.TagID), "移除标签筛选", func() { a.clearFilter("tag") })
-		}
-		if strings.TrimSpace(a.Keyword) != "" {
-			removableChip(c, t, "搜索："+a.Keyword, "移除关键词", func() { a.clearSearchKeyword() })
-		}
-		if ui.Button(c, "清除全部").Clicked() {
-			a.chooseNothing()
-		}
-	})
-}
-
-func (a *App) feedback(c *ui.Context, t themeTokens) {
-	if a.Notice != "" {
-		a.statusBar(c, t, a.Notice, false, func() { a.Notice = "" })
-	}
-	if a.SearchError != "" {
-		a.statusBar(c, t, a.SearchError, true, func() { a.SearchError = "" })
-	}
-	if a.Maintaining != "" {
-		ui.Row(c).Padding(0, 24, 6, 24).Gap(8).Children(func() {
-			ui.Spinner(c)
-			ui.Text(c, a.Maintaining).FontSize(11).TextColor(t.Theme.TextMuted)
+func (a *App) activeFilters() {
+	ui.Row().Style(s.Padding(0, 24, 4, 24), s.Gap(6), s.Wrap(true)).Children(func() {
+		ui.Show(a.bound(func() bool { return a.Query.Type != "" }), func() {
+			removableChip(a.bound(func() string { return "类型：" + a.Query.Type.String() }), "移除类型筛选", func() { a.clearFilter("type") })
 		})
-	}
-}
-
-func (a *App) statusBar(c *ui.Context, t themeTokens, text string, danger bool, close func()) {
-	ui.Row(c).Padding(0, 24, 6, 24).Gap(8).Children(func() {
-		col := t.Theme.Success
-		if danger {
-			col = t.Theme.Danger
-		}
-		ui.Icon(c, icon("alert-triangle")).Size(14, 14).TextColor(col)
-		ui.Text(c, text).Grow(1).FontSize(11).TextColor(t.Theme.TextMuted)
-		if b := iconButton(c, t, "x", "关闭提示"); b.Clicked() {
-			close()
-		}
+		ui.Show(a.bound(func() bool { return a.Query.CollectionID != "" }), func() {
+			removableChip(a.bound(func() string { return "集合：" + a.collectionName(a.Query.CollectionID) }), "移除集合筛选", func() { a.clearFilter("collection") })
+		})
+		ui.Show(a.bound(func() bool { return a.Query.TagID != "" }), func() {
+			removableChip(a.bound(func() string { return "标签：#" + a.tagName(a.Query.TagID) }), "移除标签筛选", func() { a.clearFilter("tag") })
+		})
+		ui.Show(a.bound(func() bool { return strings.TrimSpace(a.Keyword.Get()) != "" }), func() {
+			removableChip(a.bound(func() string { return "搜索：" + a.Keyword.Get() }), "移除关键词", func() { a.clearSearchKeyword() })
+		})
+		ui.Button("清除全部").OnClick(func() {
+			a.chooseNothing()
+		})
 	})
 }
 
-func (a *App) contentBody(c *ui.Context, t themeTokens) {
+func (a *App) feedback() {
+	ui.Show(a.bound(func() bool { return a.Notice.Get() != "" }), func() {
+		a.statusBar(a.Notice, a.bound(func() bool { return false }), func() { a.Notice.Set("") })
+	})
+	ui.Show(a.bound(func() bool { return a.SearchError.Get() != "" }), func() {
+		a.statusBar(a.SearchError, a.bound(func() bool { return true }), func() { a.SearchError.Set("") })
+	})
+	ui.Show(a.bound(func() bool { return a.Maintaining.Get() != "" }), func() {
+		ui.Row().Style(s.Padding(0, 24, 6, 24), s.Gap(8)).Children(func() {
+			ui.Spinner()
+			ui.Text(a.Maintaining).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+		})
+	})
+}
+
+func (a *App) statusBar[V ui.StringValue](text V, danger func() bool, close func()) {
+	ui.Row().Style(statusBarStyle).Children(func() {
+		ui.Icon(icon("alert-triangle")).Style(
+			s.Width(14), s.Height(14),
+			s.TextColor(func() s.Color {
+				if danger() {
+					return s.Palette.Danger
+				}
+				return s.Palette.Success
+			}),
+		)
+		ui.Text(text).Style(s.Grow(1), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+		b := iconButton("x", "关闭提示")
+		b.OnClick(close)
+	})
+}
+
+func (a *App) contentBody() {
 	// The placeholder waits for searchPlaceholderDelay, so a fast local query
 	// leaves the page on screen instead of flashing skeletons on every
 	// navigation click. The first read has no page to keep, so it shows the
 	// placeholder at once.
-	if a.Searching && len(a.Items) == 0 && (a.searchSlow(c.Now()) || !a.shownPage) {
-		a.loadingRows(c, t)
-		return
-	}
-	if len(a.Items) == 0 {
-		if a.shownPage && a.filteredPage() {
-			a.emptyResult(c, t)
-			return
-		}
-		a.emptyLibrary(c, t)
-		return
-	}
-	if a.ViewMode == ViewModeGrid {
-		a.gridView(c, t)
-		return
-	}
-	a.listView(c, t)
-}
-
-func (a *App) emptyLibrary(c *ui.Context, t themeTokens) {
-	ui.Column(c).Fill().Center().Gap(10).Padding(0, 0, 40, 0).Children(func() {
-		ui.Box(c).Size(64, 64).Radius(18).Background(t.Chip).Center().Children(func() {
-			ui.Icon(c, icon("layers")).Size(30, 30).TextColor(t.Theme.Accent)
-		})
-		ui.Text(c, "收藏你的第一个资源").FontSize(18).FontWeight(600)
-		ui.Text(c, "添加文件、文件夹或网址，之后用一个搜索框就能找到。").FontSize(12).TextColor(t.Theme.TextMuted)
-		ui.Row(c).Gap(8).Children(func() {
-			a.addButton(c, t)
-			quick := secondaryAction(c, t, "快速收藏", "zap")
-			if quick.Clicked() && a.OpenQuick != nil && a.Quick != nil {
-				a.OpenQuick()
+	loading := a.bound(func() bool {
+		return a.Searching.Get() && len(a.Items) == 0 && (a.searchSlow() || !a.shownPage)
+	})
+	empty := a.bound(func() bool { return !loading() && len(a.Items) == 0 })
+	filtered := a.bound(func() bool { return empty() && a.shownPage && a.filteredPage() })
+	library := a.bound(func() bool { return empty() && !filtered() })
+	rows := a.bound(func() bool { return !loading() && !empty() })
+	ui.Show(loading, func() {
+		a.loadingRows()
+	})
+	ui.Show(filtered, func() {
+		a.emptyResult()
+	})
+	ui.Show(library, func() {
+		a.emptyLibrary()
+	})
+	ui.Show(rows, func() {
+		ui.Dynamic(func() {
+			if a.ViewMode.Get() == ViewModeGrid {
+				a.gridView()
+				return
 			}
+			a.listView()
 		})
 	})
 }
 
-func (a *App) emptyResult(c *ui.Context, t themeTokens) {
-	ui.Column(c).Fill().Center().Gap(10).Padding(0, 0, 40, 0).Children(func() {
-		ui.Box(c).Size(54, 54).Radius(16).Background(t.Chip).Center().Children(func() {
-			ui.Icon(c, icon("search")).Size(24, 24).TextColor(t.Theme.TextMuted)
+func (a *App) emptyLibrary() {
+	ui.Column().Style(emptyStateStyle).Children(func() {
+		ui.Box().Style(s.Width(64), s.Height(64), s.Radius(18), s.Background(palette.Chip), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Icon(icon("layers")).Style(s.Width(30), s.Height(30), s.TextColor(s.Palette.Accent))
 		})
-		ui.Text(c, "没有找到匹配的资源").FontSize(18).FontWeight(600)
-		ui.Text(c, "换个关键词，或清除筛选后再看。").FontSize(12).TextColor(t.Theme.TextMuted)
-		if ui.Button(c, "清除筛选").Clicked() {
+		ui.Text("收藏你的第一个资源").Style(s.FontSize(18), s.FontWeight(s.Semibold))
+		ui.Text("添加文件、文件夹或网址，之后用一个搜索框就能找到。").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			a.addButton()
+			quick := secondaryAction("快速收藏", "zap")
+			quick.OnClick(func() {
+				if a.OpenQuick != nil && a.Quick != nil {
+					a.OpenQuick()
+				}
+			})
+		})
+	})
+}
+
+func (a *App) emptyResult() {
+	ui.Column().Style(emptyStateStyle).Children(func() {
+		ui.Box().Style(s.Width(54), s.Height(54), s.Radius(16), s.Background(palette.Chip), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Icon(icon("search")).Style(s.Width(24), s.Height(24), s.TextColor(s.Palette.TextMuted))
+		})
+		ui.Text("没有找到匹配的资源").Style(s.FontSize(18), s.FontWeight(s.Semibold))
+		ui.Text("换个关键词，或清除筛选后再看。").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		ui.Button("清除筛选").OnClick(func() {
 			a.chooseNothing()
-		}
+		})
 	})
 }
 
-func (a *App) loadingRows(c *ui.Context, t themeTokens) {
-	ui.Column(c).Fill().Padding(20, 24).Gap(8).Children(func() {
+func (a *App) loadingRows() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20, 24), s.Gap(8)).Children(func() {
 		for range 3 {
-			ui.Row(c).Height(56).Padding(8).Radius(10).Background(t.Chip).Gap(10).Children(func() {
-				ui.Box(c).Size(36, 36).Radius(10).Background(t.Theme.Surface)
-				ui.Column(c).Grow(1).Gap(6).Children(func() {
-					ui.Box(c).Height(10).WidthPercent(42).Radius(4).Background(t.Theme.Surface)
-					ui.Box(c).Height(8).WidthPercent(68).Radius(4).Background(t.Theme.Surface)
+			ui.Row().Style(skeletonRowStyle).Children(func() {
+				ui.Box().Style(s.Width(36), s.Height(36), s.Radius(10), skeletonBoxStyle)
+				ui.Column().Style(s.Grow(1), s.Gap(6)).Children(func() {
+					ui.Box().Style(s.Height(10), s.Width(s.Percent(42)), s.Radius(4), skeletonBoxStyle)
+					ui.Box().Style(s.Height(8), s.Width(s.Percent(68)), s.Radius(4), skeletonBoxStyle)
 				})
 			})
 		}
 	})
 }
 
-func (a *App) listView(c *ui.Context, t themeTokens) {
-	a.List.Key = func(i int) any { return a.Items[i].ID }
-	a.List.Label = func(i int) string { return a.Items[i].Name }
-	a.List.Selected = &a.chosenRow
-	a.chosenRow = a.indexChosen()
-	list := ui.List(c, &a.List, len(a.Items), func(i int) {
-		a.listRow(c, t, i)
-	}).Grow(1).Padding(12, 24).Gap(2).FocusRing(false)
-	if list.Submitted() {
-		a.open()
-	}
-	if row := a.chosenRow; row >= 0 && row < len(a.Items) {
-		// The list writes the row the user chose into this same pointer, so
-		// translate it to the record after the build, not before it.
-		a.selectResource(a.Items[row].ID)
-	}
+func (a *App) listView() {
+	a.followChosen()
+	list := ui.List(
+		tracked(a, func() []domain.Resource { return a.Items }),
+		func(item domain.Resource) string { return item.ID },
+		func(item domain.Resource, r ui.ListRow) { a.listRow(item, r) },
+	)
+	list.Style(listStyle).
+		RowStyle(listRowStyle).
+		RowHeight(54).
+		RowLabel(func(item domain.Resource) string { return item.Name }).
+		Label("资源列表").
+		Select(a.Chosen).
+		MenuKeepsSelection().
+		OnActivate(func(item domain.Resource) { a.openResource(item.ID) })
 }
 
-func (a *App) listRow(c *ui.Context, t themeTokens, i int) {
-	item := a.Items[i]
-	selected := a.chosenRow == i
-	textColor := t.Theme.Text
-	muted := t.Theme.TextMuted
-	if selected {
-		textColor = t.Theme.AccentText
-		muted = t.Theme.AccentText.Alpha(0.72)
-	}
-	row := ui.Row(c).Height(54).Padding(0, 10).Gap(10).AlignItems(ui.Center)
-	if !selected {
-		row.BorderWidth(0, 0, 1, 0).BorderColor(t.Hairline)
-	}
-	row.Children(func() {
-		typeTile(c, t, item.Type, 36)
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			name := ui.Text(c, item.Name).FontSize(13).FontWeight(500).TextColor(textColor).SingleLine()
+func (a *App) listRow(item domain.Resource, r ui.ListRow) {
+	// The row's element is what the context menu and the selection sit on. A
+	// right click chooses the record the menu then acts on; it is done from
+	// the press, not from the menu's build, because a menu's build runs while
+	// the view is being made, where a signal must not be written.
+	r.Element().
+		OnMenuPress(func(ui.Point) { a.selectResource(item.ID) }).
+		ContextMenu(func(m *ui.Menu) {
+			a.resourceMenu(m, item)
+		})
+	ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Grow(1)).Children(func() {
+		typeTile(item.Type, 36)
+		ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+			name := ui.Text(item.Name).Style(
+				s.FontSize(13), s.FontWeight(s.Medium), s.NoWrap(true),
+				s.TextColor(func() s.Color {
+					if r.Selected() {
+						return s.Palette.AccentText
+					}
+					return s.Palette.Text
+				}),
+			)
 			name.Tooltip(item.Name)
 			location := item.Path
 			if location == "" {
 				location = item.URI
 			}
-			loc := ui.Text(c, location).FontSize(11).TextColor(muted).SingleLine()
+			loc := ui.Text(location).Style(
+				s.FontSize(11), s.NoWrap(true),
+				s.TextColor(func() s.Color {
+					if r.Selected() {
+						return s.Palette.AccentText.Alpha(0.72)
+					}
+					return s.Palette.TextMuted
+				}),
+			)
 			loc.Tooltip(location)
 		})
-		ui.Column(c).Gap(4).AlignItems(ui.End).Children(func() {
-			typeLabel(c, t, item.Type, muted)
-			statusChip(c, t, item.Status)
+		ui.Column().Style(s.Gap(4), s.Align(s.End)).Children(func() {
+			typeLabel(item.Type, func() s.Color {
+				if r.Selected() {
+					return s.Palette.AccentText.Alpha(0.72)
+				}
+				return s.Palette.TextMuted
+			})
+			statusChip(item.Status)
 		})
 	})
-	row.PopoverMenu(func(m *ui.Menu) {
+}
+
+func typeLabel(typ domain.Type, color func() s.Color) {
+	ui.Text(typ.String()).Style(s.FontSize(10), s.NoWrap(true), s.TextColor(color))
+}
+
+func (a *App) gridView() {
+	a.followChosen()
+	grid := ui.GridView(
+		tracked(a, func() []domain.Resource { return a.Items }),
+		func(item domain.Resource) string { return item.ID },
+		func(item domain.Resource, r ui.ListRow) { a.gridCard(item, r) },
+	)
+	grid.Style(gridStyle).
+		CellSize(205, 218).
+		ItemLabel(func(item domain.Resource) string { return item.Name }).
+		Label("资源网格").
+		Select(a.Chosen).
+		MenuKeepsSelection().
+		OnActivate(func(item domain.Resource) { a.openResource(item.ID) })
+}
+
+func (a *App) gridCard(item domain.Resource, r ui.ListRow) {
+	// The card's element carries the menu and the chosen look, so the grid
+	// styles a chosen cell itself and the pointer's hover reaches the card.
+	el := r.Element()
+	el.Style(s.Of(gridCardStyle,
+		s.When(func() bool { return r.Selected() }, s.BorderWidth(2), s.BorderColor(s.Palette.Accent))))
+	// A right click chooses the card the menu then acts on, as a list row
+	// does: OnMenuPress runs before the menu is made, as a handler.
+	el.OnMenuPress(func(ui.Point) { a.selectResource(item.ID) })
+	el.ContextMenu(func(m *ui.Menu) {
 		a.resourceMenu(m, item)
 	})
-}
-
-func typeLabel(c *ui.Context, t themeTokens, typ domain.Type, color ui.Color) {
-	ui.Text(c, typ.String()).FontSize(10).TextColor(color).SingleLine()
-}
-
-func (a *App) gridView(c *ui.Context, t themeTokens) {
-	a.Grid.Key = func(i int) any { return a.Items[i].ID }
-	a.Grid.Label = func(i int) string { return a.Items[i].Name }
-	a.Grid.Selected = &a.chosenGrid
-	a.chosenGrid = a.indexChosen()
-	grid := ui.GridView(c, &a.Grid, len(a.Items), 205, 218, func(i int) {
-		a.gridCard(c, t, i)
-	}).Grow(1).Padding(12, 24).FocusRing(false)
-	if grid.Submitted() {
-		a.open()
-	}
-	if item := a.chosenGrid; item >= 0 && item < len(a.Items) {
-		a.selectResource(a.Items[item].ID)
-	}
-}
-
-func (a *App) gridCard(c *ui.Context, t themeTokens, i int) {
-	item := a.Items[i]
-	selected := a.chosenGrid == i
-	card := ui.Column(c).Fill().Padding(8).Radius(12).Background(t.Theme.Surface).Border(1, t.Hairline)
-	if card.Hovered() {
-		card.Background(t.Theme.SurfaceHover)
-	}
-	if selected {
-		card.Border(2, t.Theme.Accent)
-	}
-	card.Children(func() {
-		thumb := ui.Box(c).Height(146).Radius(8).Background(t.Theme.SurfacePressed).Clip().FillWidth()
-		thumb.Children(func() {
-			if bitmap := a.ensureThumbnail(item); bitmap != nil {
-				ui.Image(c, bitmap).Fill().Fit(ui.Contain).Radius(8)
-			} else {
-				svg, fg, _ := typeVisual(t, item.Type)
-				ui.Column(c).Fill().Center().Gap(5).Children(func() {
-					ui.Icon(c, svg).Size(34, 34).TextColor(fg).Opacity(0.75)
-					ui.Text(c, item.Type.String()).FontSize(10).TextColor(t.TextFaint)
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(0)).Children(func() {
+		ui.Box().Style(
+			s.Height(146), s.Radius(8), s.Background(s.Palette.SurfacePressed),
+			s.Overflow(s.Clip), s.Width(s.Fill),
+		).Children(func() {
+			ui.Dynamic(func() {
+				// The first pass queues the decode and shows the type; the
+				// publish that lands it bumps the model, and this cell shows
+				// the picture then.
+				a.Rev.Get()
+				if bitmap := a.ensureThumbnail(item); bitmap != nil {
+					ui.Image(bitmap).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(8))
+					return
+				}
+				svg, fg, _ := typeVisual(item.Type)
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(5)).Children(func() {
+					ui.Icon(svg).Style(s.Width(34), s.Height(34), s.TextColor(fg), s.Opacity(0.75))
+					ui.Text(item.Type.String()).Style(s.FontSize(10), s.TextColor(palette.TextFaint))
 				})
-			}
+			})
 		})
-		ui.Column(c).Gap(2).Padding(7, 2, 0, 2).Children(func() {
-			name := ui.Text(c, item.Name).FontSize(12).FontWeight(600).SingleLine()
+		ui.Column().Style(s.Gap(2), s.Padding(7, 2, 0, 2)).Children(func() {
+			name := ui.Text(item.Name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.NoWrap(true))
 			name.Tooltip(item.Name)
 			location := item.Path
 			if location == "" {
 				location = item.URI
 			}
-			loc := ui.Text(c, location).FontSize(10).TextColor(t.Theme.TextMuted).SingleLine()
+			loc := ui.Text(location).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 			loc.Tooltip(location)
 		})
-		ui.Row(c).Padding(7, 2, 0, 2).Gap(4).Children(func() {
-			ui.Text(c, item.Type.String()).FontSize(10).TextColor(t.TextFaint).Grow(1).SingleLine()
-			statusChip(c, t, item.Status)
+		ui.Row().Style(s.Padding(7, 2, 0, 2), s.Gap(4)).Children(func() {
+			ui.Text(item.Type.String()).Style(s.FontSize(10), s.TextColor(palette.TextFaint), s.Grow(1), s.NoWrap(true))
+			statusChip(item.Status)
 		})
-	})
-	card.PopoverMenu(func(m *ui.Menu) {
-		a.resourceMenu(m, item)
 	})
 }
 
 // resourceMenu is the one quick-action menu shared by list rows and grid
 // cards. Its closures capture the clicked record, not the current detail.
 func (a *App) resourceMenu(m *ui.Menu, item domain.Resource) {
-	// The menu is built as it opens: bringing its record into the selection
-	// here makes the inspector and the rows agree before any item runs.
-	a.selectResource(item.ID)
-	if a.ViewMode == ViewModeGrid {
-		a.chosenGrid = a.indexChosenGrid()
-	} else {
-		a.chosenRow = a.indexChosen()
-	}
-	if m.Item("打开").Chosen() {
+	// The record is brought into the selection by the press that opened the
+	// menu, so the inspector already matches what the items act on.
+	m.Item("打开").OnClick(func() {
 		a.openResource(item.ID)
-	}
-	if !item.Type.Link() && m.Item("定位").Chosen() {
-		a.revealResource(item.ID)
+	})
+	if !item.Type.Link() {
+		m.Item("定位").OnClick(func() {
+			a.revealResource(item.ID)
+		})
 	}
 	m.Separator()
-	if m.Item("编辑…").Chosen() {
+	m.Item("编辑…").OnClick(func() {
 		a.editResource(item)
-	}
+	})
 	m.Separator()
-	if m.Item("刷新状态").Chosen() {
+	m.Item("刷新状态").OnClick(func() {
 		a.refreshResource(item.ID)
-	}
-	if !item.Type.Link() && m.Item("重新定位…").Chosen() {
-		a.relocateResource(item.ID, item.Type == domain.TypeFolder)
+	})
+	if !item.Type.Link() {
+		m.Item("重新定位…").OnClick(func() {
+			a.relocateResource(item.ID, item.Type == domain.TypeFolder)
+		})
 	}
 	m.Separator()
-	if m.Item("删除").Danger().Chosen() {
+	m.Item("删除").Danger().OnClick(func() {
 		a.removeResource(item.ID)
-	}
-}
-
-func (a *App) indexChosenGrid() int {
-	for i, item := range a.Items {
-		if item.ID == a.Chosen {
-			return i
-		}
-	}
-	return -1
+	})
 }

@@ -8,6 +8,8 @@ import (
 
 	"github.com/wyl001/larder/internal/domain"
 	"github.com/wyl001/larder/internal/service"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // Task is one background job. The window runs one at a time so dialogs,
@@ -30,17 +32,18 @@ type Task struct {
 // start runs one task. It reports whether it started, so a caller keeps the
 // user's input instead of closing over a refused save.
 func (a *App) start(task Task) bool {
-	if a.Busy {
+	a.ensureSignals()
+	if a.Busy.Peek() {
 		// The window runs one task at a time. Saying so is better than
 		// dropping the request silently; a dialog keeps the user's input.
-		a.Notice = "正在处理上一项操作，请稍候再试"
+		a.Notice.Set("正在处理上一项操作，请稍候再试")
 		return false
 	}
 	if a.Publish == nil || a.Library == nil {
 		return false
 	}
 	a.busyAdd(1)
-	a.Notice = ""
+	a.Notice.Set("")
 	ctx := a.Context
 	go func() {
 		err := task.Run(ctx)
@@ -53,15 +56,15 @@ func (a *App) start(task Task) bool {
 			a.saved = nil
 			switch {
 			case err != nil:
-				a.Notice = task.Label + "失败：" + err.Error()
+				a.Notice.Set(task.Label + "失败：" + err.Error())
 			case saved != nil && !saved.Created:
-				a.Notice = task.Label + "完成 · 已收藏（复用原记录）：" + saved.Resource.Name
-				a.Chosen = saved.Resource.ID
+				a.Notice.Set(task.Label + "完成 · 已收藏（复用原记录）：" + saved.Resource.Name)
+				a.selectResource(saved.Resource.ID)
 			case saved != nil:
-				a.Notice = task.Label + "完成 · 已添加：" + saved.Resource.Name
-				a.Chosen = saved.Resource.ID
+				a.Notice.Set(task.Label + "完成 · 已添加：" + saved.Resource.Name)
+				a.selectResource(saved.Resource.ID)
 			default:
-				a.Notice = task.Label + "完成"
+				a.Notice.Set(task.Label + "完成")
 			}
 			if err == nil && task.After != nil {
 				task.After()
@@ -77,6 +80,7 @@ func (a *App) start(task Task) bool {
 			// waits for it instead of being dropped by a second request.
 			a.reloadDetail()
 			a.reload()
+			a.bump()
 		})
 	}()
 	return true
@@ -87,12 +91,12 @@ func (a *App) keywordPending() bool {
 	if a.Library == nil || a.Publish == nil {
 		return false
 	}
-	return strings.ToLower(strings.TrimSpace(a.Keyword)) != strings.ToLower(a.appliedKeyword)
+	return strings.ToLower(strings.TrimSpace(a.Keyword.Peek())) != strings.ToLower(a.appliedKeyword)
 }
 
 // startSearch applies the typed keyword and reads the first page.
 func (a *App) startSearch() {
-	a.appliedKeyword = strings.TrimSpace(a.Keyword)
+	a.appliedKeyword = strings.TrimSpace(a.Keyword.Peek())
 	a.Query.Keyword = a.appliedKeyword
 	a.Query.After = nil
 	a.reload()
@@ -105,23 +109,66 @@ func (a *App) queryEdited() {
 	a.reload()
 }
 
+// filterValue reads one dimension of the query.
+func (a *App) filterValue(dimension string) string {
+	switch dimension {
+	case "type":
+		return string(a.Query.Type)
+	case "collection":
+		return a.Query.CollectionID
+	case "tag":
+		return a.Query.TagID
+	}
+	return ""
+}
+
+// applyFilter writes one dimension the user chose in a selector, and reads the
+// list again. A dimension the query already holds is left alone: the selector
+// is also written from the query when the navigation changes it, and that
+// copy must not start a second query for the same page.
+func (a *App) applyFilter(dimension, id string) {
+	if a.filterValue(dimension) == id {
+		return
+	}
+	switch dimension {
+	case "type":
+		a.Query.Type = domain.Type(id)
+	case "collection":
+		a.Query.CollectionID = id
+	case "tag":
+		a.Query.TagID = id
+	}
+	a.queryEdited()
+}
+
+// syncFilter writes a selector's signal without asking for a query: used when
+// the query already changed and the control only has to show the new value.
+func (a *App) syncFilter(sig *ui.Signal[string], v string) {
+	if sig != nil && sig.Peek() != v {
+		sig.Set(v)
+	}
+}
+
 // chooseType, chooseCollection and chooseTag are the navigation presets: each
 // narrows the query to one dimension, clears the other filters and keeps the
 // keyword the user typed.
 func (a *App) chooseType(t domain.Type) {
 	a.Query.Type, a.Query.CollectionID, a.Query.TagID = t, "", ""
+	a.syncFilters()
 	a.queryEdited()
 }
 
 func (a *App) chooseCollection(collection domain.Collection) {
 	a.Query.Type, a.Query.TagID = "", ""
 	a.Query.CollectionID = collection.ID
+	a.syncFilters()
 	a.queryEdited()
 }
 
 func (a *App) chooseTag(tag domain.Tag) {
 	a.Query.Type, a.Query.CollectionID = "", ""
 	a.Query.TagID = tag.ID
+	a.syncFilters()
 	a.queryEdited()
 }
 
@@ -129,8 +176,18 @@ func (a *App) chooseTag(tag domain.Tag) {
 // library.
 func (a *App) chooseNothing() {
 	a.Query = domain.Query{}
-	a.Keyword, a.appliedKeyword = "", ""
+	a.Keyword.Set("")
+	a.appliedKeyword = ""
+	a.syncFilters()
 	a.queryEdited()
+}
+
+// syncFilters copies the query into the selectors, so a choice made in the
+// navigation shows in the filter popover too.
+func (a *App) syncFilters() {
+	a.syncFilter(a.typeFilter, string(a.Query.Type))
+	a.syncFilter(a.collectionFilter, a.Query.CollectionID)
+	a.syncFilter(a.tagFilter, a.Query.TagID)
 }
 
 // clearFilter removes one navigation dimension while keeping the keyword and
@@ -139,10 +196,13 @@ func (a *App) clearFilter(dimension string) {
 	switch dimension {
 	case "type":
 		a.Query.Type = ""
+		a.syncFilter(a.typeFilter, "")
 	case "collection":
 		a.Query.CollectionID = ""
+		a.syncFilter(a.collectionFilter, "")
 	case "tag":
 		a.Query.TagID = ""
+		a.syncFilter(a.tagFilter, "")
 	default:
 		return
 	}
@@ -152,7 +212,8 @@ func (a *App) clearFilter(dimension string) {
 // clearSearchKeyword clears the field and its applied query immediately; the
 // normal typing pause is for typing, not for pressing the chip's remove.
 func (a *App) clearSearchKeyword() {
-	a.Keyword, a.appliedKeyword, a.lastKeyword = "", "", ""
+	a.Keyword.Set("")
+	a.appliedKeyword = ""
 	a.Query.Keyword = ""
 	a.queryEdited()
 }
@@ -160,7 +221,7 @@ func (a *App) clearSearchKeyword() {
 // loadMore appends the next page of the same query. It keeps the rows already
 // shown, so the user can continue reading while the next page loads.
 func (a *App) loadMore() {
-	if a.Next == nil || a.Searching {
+	if a.Next == nil || a.Searching.Peek() {
 		// The button is disabled while a query runs; refusing here too keeps
 		// a direct caller from asking for the same page twice.
 		return
@@ -178,6 +239,7 @@ func (a *App) reload() { a.fetch(false) }
 // result arrives late is discarded, so an old page cannot replace a newer
 // query or append rows the user no longer asked for.
 func (a *App) fetch(loadMore bool) {
+	a.ensureSignals()
 	if a.Library == nil || a.Publish == nil {
 		return
 	}
@@ -192,10 +254,19 @@ func (a *App) fetch(loadMore bool) {
 	}
 	workCtx, cancel := context.WithCancel(ctx)
 	a.cancel = cancel
-	a.Searching = true
-	// The placeholder clock starts on the first frame this query is drawn at,
-	// not here: a fetch may start outside a frame, from a posted task.
-	a.searchingSince = time.Time{}
+	a.Searching.Set(true)
+	// The placeholder clock starts now, on the window's clock, and the frame
+	// that shows it is asked for once the deadline passes: a slow read turns
+	// into a placeholder at the deadline rather than at whichever repaint
+	// happens next.
+	a.searchingSince = a.now()
+	if a.after != nil {
+		a.after(searchPlaceholderDelay, func() {
+			if a.Searching.Peek() {
+				a.bump()
+			}
+		})
+	}
 	library := a.Library
 	query := a.Query
 	if loadMore {
@@ -215,7 +286,7 @@ func (a *App) fetch(loadMore bool) {
 				// older query.
 				return
 			}
-			a.Searching = false
+			a.Searching.Set(false)
 			a.searchingSince = time.Time{}
 			if err != nil {
 				// A search failure is kept apart from the task notices: the
@@ -224,17 +295,19 @@ func (a *App) fetch(loadMore bool) {
 				if loadMore {
 					// The rows already shown stay: a failed next page must
 					// not empty the list the user is reading.
-					a.SearchError = "加载更多失败：" + err.Error()
+					a.SearchError.Set("加载更多失败：" + err.Error())
+					a.bump()
 					return
 				}
 				// The rows still shown belong to the previous query, so its
 				// cursor cannot continue them: offer no more pages until a
 				// query succeeds.
-				a.SearchError = "搜索失败：" + err.Error()
+				a.SearchError.Set("搜索失败：" + err.Error())
 				a.Next, a.More = nil, false
+				a.bump()
 				return
 			}
-			a.SearchError = ""
+			a.SearchError.Set("")
 			if loadMore {
 				a.Items = append(a.Items, page.Resources...)
 			} else {
@@ -247,6 +320,7 @@ func (a *App) fetch(loadMore bool) {
 			a.Next = page.Next
 			a.More = page.More
 			a.keepChosen()
+			a.bump()
 		})
 	}()
 }
@@ -255,28 +329,40 @@ func (a *App) fetch(loadMore bool) {
 func (a *App) hasMore() bool { return a.More && a.Next != nil }
 
 func (a *App) keepChosen() {
+	chosen := a.Chosen.Peek()
 	for _, item := range a.Items {
-		if item.ID == a.Chosen {
+		if item.ID == chosen {
 			return
 		}
 	}
 	// The chosen record is no longer in the page: clear the selection rather
 	// than let the detail show a record the list does not.
-	a.Chosen = ""
+	a.Chosen.Set("")
 	a.Detail, a.DetailCollections, a.DetailTags = nil, nil, nil
+	a.detailFor = ""
 }
 
+// selectResource chooses a record. The list, the grid, a right-click and the
+// app's own actions all write the one signal, and the watch that follows it
+// reads the detail, so nothing can disagree about what is selected.
 func (a *App) selectResource(id string) {
-	if id == a.Chosen {
-		return
-	}
-	a.Chosen = id
-	a.reloadDetail()
+	a.Chosen.Set(id)
+}
+
+// followChosen reads the detail of the record the choice moved to, wherever
+// the choice came from: a click on a row, a key, a saved record or the app.
+func (a *App) followChosen() {
+	ui.Watch(func() string { return a.Chosen.Get() }, func(id, prev string) {
+		if id == prev {
+			return
+		}
+		a.reloadDetail()
+	})
 }
 
 func (a *App) chosenID() string {
-	if a.Chosen != "" {
-		return a.Chosen
+	if id := a.Chosen.Peek(); id != "" {
+		return id
 	}
 	if a.Detail != nil {
 		return a.Detail.ID
@@ -286,11 +372,15 @@ func (a *App) chosenID() string {
 
 // reloadDetail reads the details of the chosen resource.
 func (a *App) reloadDetail() {
-	if a.Library == nil || a.Publish == nil || a.Chosen == "" {
+	a.ensureSignals()
+	id := a.Chosen.Peek()
+	if a.Library == nil || a.Publish == nil || id == "" {
 		a.Detail, a.DetailCollections, a.DetailTags = nil, nil, nil
+		a.detailFor = ""
+		a.bump()
 		return
 	}
-	id := a.Chosen
+	a.detailFor = id
 	a.busyAdd(1)
 	ctx, library := a.Context, a.Library
 	go func() {
@@ -304,18 +394,23 @@ func (a *App) reloadDetail() {
 			// its result describes a record the window no longer shows, so
 			// dropping it keeps the detail and the actions built from it on
 			// the chosen record.
-			if a.Chosen != id {
+			if a.Chosen.Peek() != id {
 				return
 			}
 			if err != nil {
 				if errors.Is(err, domain.ErrNotFound) {
-					a.Detail, a.DetailCollections, a.DetailTags, a.Chosen = nil, nil, nil, ""
+					a.Detail, a.DetailCollections, a.DetailTags = nil, nil, nil
+					a.Chosen.Set("")
+					a.detailFor = ""
+					a.bump()
 					return
 				}
-				a.Notice = "读取详情失败：" + err.Error()
+				a.Notice.Set("读取详情失败：" + err.Error())
+				a.bump()
 				return
 			}
 			a.Detail, a.DetailCollections, a.DetailTags = &resource, collections, tags
+			a.bump()
 		})
 	}()
 }
@@ -327,10 +422,10 @@ func (a *App) rememberSave(result service.SaveResult) {
 }
 
 func (a *App) saveURL() {
-	raw := strings.TrimSpace(a.URLDraft)
+	raw := strings.TrimSpace(a.URLDraft.Peek())
 	kind := a.urlKind()
 	if raw == "" {
-		a.URLMessage = "请填写网址"
+		a.URLMessage.Set("请填写网址")
 		return
 	}
 	library := a.Library
@@ -342,14 +437,15 @@ func (a *App) saveURL() {
 		a.rememberSave(result)
 		return nil
 	}}) {
-		a.AddingURL = false
+		a.AddingURL.Set(false)
 	}
 }
 
 func (a *App) editResource(item domain.Resource) {
 	a.EditTarget = item.ID
-	a.EditName, a.EditNote = item.Name, item.Note
-	a.Editing = true
+	a.EditName.Set(item.Name)
+	a.EditNote.Set(item.Note)
+	a.Editing.Set(true)
 }
 
 func (a *App) edit() {
@@ -357,13 +453,13 @@ func (a *App) edit() {
 	if id == "" {
 		id = a.chosenID()
 	}
-	name, note := a.EditName, a.EditNote
+	name, note := a.EditName.Peek(), a.EditNote.Peek()
 	library := a.Library
 	if a.start(Task{Label: "保存修改", Run: func(ctx context.Context) error {
 		_, err := library.Edit(ctx, id, name, note)
 		return err
 	}}) {
-		a.Editing = false
+		a.Editing.Set(false)
 		a.EditTarget = ""
 	}
 }
@@ -384,7 +480,7 @@ func (a *App) removeResource(id string) {
 	}})
 }
 
-func (a *App) open() {
+func (a *App) openChosen() {
 	a.openResource(a.chosenID())
 }
 
@@ -457,6 +553,14 @@ func (a *App) relocateResource(id string, directory bool) {
 	}})
 }
 
+// startMoveCollection opens the move dialog for a collection, from the
+// sidebar's section menu or a collection's own menu.
+func (a *App) startMoveCollection(id string) {
+	a.MoveTarget, a.MoveParent = id, ""
+	a.MoveMessage.Set("")
+	a.MovingCollection.Set(true)
+}
+
 // deleteCollection removes a collection after the service has confirmed it
 // has no children; the refusal reaches the user as the failure reason and the
 // navigation stays where it was.
@@ -478,9 +582,10 @@ func (a *App) deleteCollection(id string) {
 		// no longer exists; go back to everything.
 		if a.Query.CollectionID == id {
 			a.Query.CollectionID = ""
+			a.syncFilter(a.collectionFilter, "")
 		}
 		if vanished {
-			a.Notice = "该集合已不存在，界面已刷新"
+			a.Notice.Set("该集合已不存在，界面已刷新")
 		}
 	}})
 }
@@ -498,9 +603,10 @@ func (a *App) deleteTag(id string) {
 	}, After: func() {
 		if a.Query.TagID == id {
 			a.Query.TagID = ""
+			a.syncFilter(a.tagFilter, "")
 		}
 		if vanished {
-			a.Notice = "该标签已不存在，界面已刷新"
+			a.Notice.Set("该标签已不存在，界面已刷新")
 		}
 	}})
 }

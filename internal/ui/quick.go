@@ -21,26 +21,32 @@ import (
 type Quick struct {
 	Library *service.Library
 
+	// Rev publishes a change to the plain fields below, as App.Rev does for
+	// the main window.
+	Rev *ui.Signal[uint64]
+	// Busy and Message are signals the window binds to, so a save in flight
+	// and its outcome show without rebuilding the form.
+	Busy    *ui.Signal[bool]
+	Message *ui.Signal[string]
+	// The fields the user edits are signals, shared with the widgets.
+	Draft struct {
+		Type        *ui.Signal[domain.Type]
+		Path        *ui.Signal[string]
+		URL         *ui.Signal[string]
+		Name        *ui.Signal[string]
+		Note        *ui.Signal[string]
+		Tags        *ui.Signal[string]
+		Collections *ui.Signal[[]string]
+	}
+
 	// Type is what the user is adding. A local type takes Path from the
 	// file dialog, a web type takes URL typed or pasted by the user.
-	Type domain.Type
-	Path string
-	URL  string
-	Name string
-	Note string
-
-	// Collections holds the identifiers the resource belongs to, Tags the
-	// names it carries; the service creates a tag name that does not exist
-	// yet, as the main window's tag dialog does.
-	Collections []string
-	Tags        string
-
 	// Choices is the collection list the picker shows, read when the
 	// window opens: a view must not query the library.
 	Choices []*service.CollectionNode
-
-	Message string
-	Busy    bool
+	// collectionBoxes holds one check box signal per collection, so the
+	// picker's boxes follow the draft.
+	collectionBoxes map[string]*ui.Signal[bool]
 
 	// Publish runs fn on the main thread; Live reports whether the window
 	// still exists; Hide hides it again. OnSaved tells the main window that
@@ -66,16 +72,74 @@ type Quick struct {
 
 // NewQuick returns the state of the quick window over library.
 func NewQuick(library *service.Library) *Quick {
-	return &Quick{Library: library, Type: domain.TypeURL}
+	q := &Quick{Library: library}
+	q.ensureSignals()
+	return q
 }
+
+// ensureSignals makes the signals the window binds to, once. A test may build
+// a Quick by hand, so every entry point calls this before it reads them.
+func (q *Quick) ensureSignals() {
+	if q.Rev != nil {
+		return
+	}
+	q.Rev = ui.NewSignal[uint64](0)
+	q.Busy = ui.NewSignal(false)
+	q.Message = ui.NewSignal("")
+	q.Draft.Type = ui.NewSignal(domain.TypeURL)
+	q.Draft.Path = ui.NewSignal("")
+	q.Draft.URL = ui.NewSignal("")
+	q.Draft.Name = ui.NewSignal("")
+	q.Draft.Note = ui.NewSignal("")
+	q.Draft.Tags = ui.NewSignal("")
+	q.Draft.Collections = ui.NewSignalFunc([]string(nil), nil)
+}
+
+// bump publishes a change to the plain fields.
+func (q *Quick) bump() { q.Rev.Update(func(n uint64) uint64 { return n + 1 }) }
+
+// bound is a binding over the plain model, as App.bound is.
+func (q *Quick) bound[T any](fn func() T) func() T {
+	return func() T {
+		q.Rev.Get()
+		return fn()
+	}
+}
+
+// Type is what the user is adding.
+func (q *Quick) Type() domain.Type {
+	q.ensureSignals()
+	return q.Draft.Type.Peek()
+}
+
+// setType chooses the resource kind the form saves.
+func (q *Quick) setType(kind domain.Type) {
+	q.ensureSignals()
+	q.Draft.Type.Set(kind)
+}
+
+// URL, Path, Name, Note and Tags read the form's text.
+func (q *Quick) URL() string           { q.ensureSignals(); return q.Draft.URL.Peek() }
+func (q *Quick) Path() string          { q.ensureSignals(); return q.Draft.Path.Peek() }
+func (q *Quick) Name() string          { q.ensureSignals(); return q.Draft.Name.Peek() }
+func (q *Quick) Note() string          { q.ensureSignals(); return q.Draft.Note.Peek() }
+func (q *Quick) Tags() string          { q.ensureSignals(); return q.Draft.Tags.Peek() }
+func (q *Quick) Collections() []string { q.ensureSignals(); return q.Draft.Collections.Peek() }
 
 // reset clears the fields once a save succeeded, so the next summon starts
 // on an empty form.
 func (q *Quick) reset() {
-	q.Path, q.URL = "", ""
-	q.Name, q.Note, q.Tags = "", "", ""
-	q.Collections = nil
-	q.Message = ""
+	q.ensureSignals()
+	q.Draft.Path.Set("")
+	q.Draft.URL.Set("")
+	q.Draft.Name.Set("")
+	q.Draft.Note.Set("")
+	q.Draft.Tags.Set("")
+	q.Draft.Collections.Set(nil)
+	for _, box := range q.collectionBoxes {
+		box.Set(false)
+	}
+	q.Message.Set("")
 }
 
 // Open refreshes the form and the collection list. It does not show or
@@ -85,11 +149,84 @@ func (q *Quick) reset() {
 // Repeated calls keep what the user typed: a second shortcut press is not a
 // request to discard the draft.
 func (q *Quick) Open() {
-	if q.Busy {
+	q.ensureSignals()
+	if q.Busy.Peek() {
 		return
 	}
-	q.Message = ""
+	q.Message.Set("")
 	q.loadChoices()
+}
+
+// save writes the draft through the library and hides the window when it
+// worked. A failure keeps the window, every field and the reason, so the
+// user does not retype a bookmark.
+func (q *Quick) save() {
+	q.ensureSignals()
+	if q.Busy.Peek() || q.Library == nil || q.Publish == nil {
+		return
+	}
+	draft := service.Draft{Type: q.Type(), Name: q.Draft.Name.Peek(), Note: q.Draft.Note.Peek()}
+	switch draft.Type {
+	case domain.TypeURL, domain.TypeGitRepo:
+		draft.URL = strings.TrimSpace(q.Draft.URL.Peek())
+		if draft.URL == "" {
+			q.Message.Set("请填写网址")
+			return
+		}
+	case domain.TypeFile, domain.TypeFolder, domain.TypeImage, domain.TypeVideo:
+		draft.Path = strings.TrimSpace(q.Draft.Path.Peek())
+		if draft.Path == "" {
+			q.Message.Set("请先选择" + draft.Type.String())
+			return
+		}
+	default:
+		q.Message.Set("不支持的资源类型")
+		return
+	}
+	collections := append([]string(nil), q.Draft.Collections.Peek()...)
+	tags := strings.Fields(q.Draft.Tags.Peek())
+	library, publish := q.Library, q.Publish
+	q.Busy.Set(true)
+	q.Message.Set("")
+	ctx := q.context()
+	go func() {
+		result, err := library.Save(ctx, draft)
+		if err == nil {
+			// SetResourceCollections and SetResourceTags replace the whole
+			// set, but requirement 01 says a second save of the same
+			// reference may only add what the user chose: the record keeps
+			// the collections and tags it already had. Merge with what is
+			// stored rather than sending only this form's choices.
+			err = addCollections(ctx, library, result.Resource.ID, collections)
+		}
+		if err == nil && len(tags) > 0 {
+			err = addTags(ctx, library, result.Resource.ID, tags)
+		}
+		publish(func() {
+			if !q.Alive() {
+				return
+			}
+			q.Busy.Set(false)
+			if err != nil {
+				q.Message.Set("保存失败：" + err.Error())
+				return
+			}
+			message := "已保存：" + result.Resource.Name
+			if !result.Created {
+				message = "已收藏（复用原记录）：" + result.Resource.Name
+			}
+			q.reset()
+			if q.OnSaved != nil {
+				// The main window shows the same library: it reads again so
+				// its list is not stale, and it shows the message, because
+				// this window is about to hide.
+				q.OnSaved(message)
+			}
+			if q.Hide != nil {
+				q.Hide()
+			}
+		})
+	}()
 }
 
 // loadChoices reads the collection tree off the main thread, as the main
@@ -110,10 +247,11 @@ func (q *Quick) loadChoices() {
 				return
 			}
 			if err != nil {
-				q.Message = "读取集合失败：" + err.Error()
+				q.Message.Set("读取集合失败：" + err.Error())
 				return
 			}
 			q.Choices = collections
+			q.bump()
 		})
 	}()
 }
@@ -131,291 +269,6 @@ func (q *Quick) Alive() bool {
 		return false
 	}
 	return q.Live == nil || q.Live()
-}
-
-// View builds one frame of the quick window.
-func (q *Quick) View(c *ui.Context) {
-	if q.Type == "" {
-		q.Type = domain.TypeURL
-	}
-	t := applyProductTheme(c)
-	if !q.Busy && c.Shortcut(0, ui.KeyEscape) && q.Hide != nil {
-		q.Hide()
-	}
-	ui.Column(c).Fill().Background(t.Theme.Background).Children(func() {
-		ui.Row(c).Padding(20, 20, 12, 20).Gap(10).AlignItems(ui.Center).Children(func() {
-			brandMark(c, t)
-			ui.Column(c).Grow(1).Gap(1).Children(func() {
-				ui.Text(c, "快速收藏").FontSize(18).FontWeight(600)
-				ui.Text(c, "保存后自动收起，不打断当前工作。").FontSize(11).TextColor(t.Theme.TextMuted)
-			})
-		})
-		ui.Scroll(c).Grow(1).Padding(0, 20).Children(func() {
-			ui.Column(c).Gap(12).Children(func() {
-				q.typePicker(c, t)
-				q.referenceField(c, t)
-				ui.TextInput(c, &q.Name).Label("标题").Placeholder("留空则使用文件名或网址")
-				ui.TextArea(c, &q.Note).Label("备注").Lines(2, 5)
-				q.collectionPicker(c, t)
-				ui.TextInput(c, &q.Tags).Label("标签（用空格分隔）").Placeholder("工作 资料")
-			})
-		})
-		ui.Column(c).Padding(12, 20, 18, 20).Gap(8).BorderWidth(1, 0, 0, 0).BorderColor(t.Hairline).Children(func() {
-			if q.Message != "" {
-				ui.Row(c).Gap(6).Children(func() {
-					ui.Icon(c, icon("alert-triangle")).Size(14, 14).TextColor(t.Theme.Warning)
-					ui.Text(c, q.Message).FontSize(11).TextColor(t.Theme.TextMuted)
-				})
-			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Disabled(q.Busy).Clicked() && q.Hide != nil {
-					q.Hide()
-				}
-				save := primaryAction(c, "保存", "check")
-				if save.Clicked() {
-					q.save()
-				}
-				save.Disabled(q.Busy)
-			})
-			if q.Busy {
-				ui.Row(c).Gap(8).Children(func() {
-					ui.Spinner(c)
-					ui.Text(c, "正在保存…").TextColor(t.Theme.TextMuted).FontSize(11)
-				})
-			}
-		})
-	})
-}
-
-func (q *Quick) typePicker(c *ui.Context, t themeTokens) {
-	ui.Text(c, "资源类型").FontSize(11).FontWeight(600).TextColor(t.Theme.TextMuted)
-	ui.Grid(c).Columns(3).Gap(8).Children(func() {
-		for _, kind := range []domain.Type{
-			domain.TypeURL, domain.TypeGitRepo, domain.TypeFile,
-			domain.TypeFolder, domain.TypeImage, domain.TypeVideo,
-		} {
-			tile := ui.RadioBase(c, &q.Type, kind).Label(kind.String())
-			tile.Height(44).Padding(7, 9).Radius(9).Gap(8).AlignItems(ui.Center).
-				Border(1, t.Theme.Border).Background(t.Theme.Surface)
-			if q.Type == kind {
-				tile.Background(t.AccentSoft).Border(1, t.Theme.Accent.Alpha(0.55))
-			} else if tile.Hovered() {
-				tile.Background(t.Theme.SurfaceHover)
-			}
-			tile.Children(func() {
-				svg, fg, _ := typeVisual(t, kind)
-				ui.Icon(c, svg).Size(17, 17).TextColor(fg)
-				ui.Text(c, kind.String()).FontSize(12).SingleLine()
-			})
-		}
-	})
-}
-
-func (q *Quick) referenceField(c *ui.Context, t themeTokens) {
-	if q.Type.Link() {
-		ui.Text(c, "链接").FontSize(11).FontWeight(600).TextColor(t.Theme.TextMuted)
-		ui.Row(c).Gap(8).Children(func() {
-			input := ui.TextInput(c, &q.URL).Label("网址").
-				Placeholder("https://example.com").AutoFocus().Grow(1)
-			if input.Submitted() && !q.Busy {
-				q.save()
-			}
-			if ui.Button(c, "粘贴").Disabled(q.Busy).Clicked() {
-				q.paste()
-			}
-		})
-		return
-	}
-	ui.Text(c, "位置").FontSize(11).FontWeight(600).TextColor(t.Theme.TextMuted)
-	ui.Row(c).Gap(8).Height(38).Padding(0, 4).Children(func() {
-		ui.Icon(c, icon("folder")).Size(16, 16).TextColor(t.Theme.TextMuted)
-		ui.Text(c, q.pathLabel()).Grow(1).SingleLine().FontSize(12).TextColor(t.Theme.TextMuted)
-		if ui.Button(c, "选择…").Disabled(q.Busy).Clicked() {
-			q.chooseLocal()
-		}
-	})
-}
-
-// pathLabel names the chosen local path, or says none is chosen.
-func (q *Quick) pathLabel() string {
-	if strings.TrimSpace(q.Path) == "" {
-		return "尚未选择" + q.Type.String()
-	}
-	return q.Path
-}
-
-// collectionPicker draws one toggle per collection: the resource may
-// belong to several, and clicking again removes it.
-func (q *Quick) collectionPicker(c *ui.Context, t themeTokens) {
-	flat := flattenCollections(q.Choices, nil)
-	ui.Text(c, "集合").FontSize(11).FontWeight(600).TextColor(t.Theme.TextMuted)
-	if len(flat) == 0 {
-		ui.Text(c, "还没有集合，将只保存到「全部资源」").TextColor(t.TextFaint).FontSize(11)
-		return
-	}
-	ui.Row(c).Gap(4).Wrap().Children(func() {
-		for _, collection := range flat {
-			checked := q.hasCollection(collection.ID)
-			box := ui.Checkbox(c, &checked, collection.Name).Disabled(q.Busy).Changed()
-			if box {
-				q.setCollection(collection.ID, checked)
-			}
-		}
-	})
-}
-
-func (q *Quick) hasCollection(id string) bool {
-	for _, known := range q.Collections {
-		if known == id {
-			return true
-		}
-	}
-	return false
-}
-
-func (q *Quick) setCollection(id string, member bool) {
-	kept := make([]string, 0, len(q.Collections)+1)
-	for _, known := range q.Collections {
-		if known == id {
-			continue
-		}
-		kept = append(kept, known)
-	}
-	if member {
-		kept = append(kept, id)
-	}
-	q.Collections = kept
-}
-
-// paste reads the clipboard for the user: the only place in the app that
-// does. The design restricts this field to a web address, so text that is
-// not an http/https address is reported instead of pasted, rather than
-// failing later at save time.
-func (q *Quick) paste() {
-	if q.ReadClipboard == nil {
-		return
-	}
-	text := strings.TrimSpace(q.ReadClipboard())
-	if text == "" {
-		q.Message = "剪贴板中没有文本"
-		return
-	}
-	if !looksLikeAddress(text) {
-		q.Message = "剪贴板内容不是网址"
-		return
-	}
-	q.URL = text
-	q.Message = ""
-}
-
-// looksLikeAddress reports whether text is a web address the quick window
-// accepts when pasted.
-func looksLikeAddress(text string) bool {
-	lower := strings.ToLower(text)
-	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
-}
-
-// chooseLocal opens the system's dialog off the main thread and keeps the
-// chosen path. A canceled dialog leaves the form as it was.
-func (q *Quick) chooseLocal() {
-	choose := q.Choose
-	if choose == nil || q.Busy {
-		return
-	}
-	kind := q.Type
-	q.Busy = true
-	publish := q.Publish
-	if publish == nil {
-		q.Busy = false
-		return
-	}
-	go func() {
-		path, err := choose(kind)
-		publish(func() {
-			if !q.Alive() {
-				return
-			}
-			q.Busy = false
-			if err != nil {
-				q.Message = err.Error()
-				return
-			}
-			if path != "" {
-				q.Path = path
-			}
-		})
-	}()
-}
-
-// save writes the draft through the library and hides the window when it
-// worked. A failure keeps the window, every field and the reason, so the
-// user does not retype a bookmark.
-func (q *Quick) save() {
-	if q.Busy || q.Library == nil || q.Publish == nil {
-		return
-	}
-	draft := service.Draft{Type: q.Type, Name: q.Name, Note: q.Note}
-	switch q.Type {
-	case domain.TypeURL, domain.TypeGitRepo:
-		draft.URL = strings.TrimSpace(q.URL)
-		if draft.URL == "" {
-			q.Message = "请填写网址"
-			return
-		}
-	case domain.TypeFile, domain.TypeFolder, domain.TypeImage, domain.TypeVideo:
-		draft.Path = strings.TrimSpace(q.Path)
-		if draft.Path == "" {
-			q.Message = "请先选择" + q.Type.String()
-			return
-		}
-	default:
-		q.Message = "不支持的资源类型"
-		return
-	}
-	collections := append([]string(nil), q.Collections...)
-	tags := strings.Fields(q.Tags)
-	library, publish := q.Library, q.Publish
-	q.Busy = true
-	q.Message = ""
-	ctx := q.context()
-	go func() {
-		result, err := library.Save(ctx, draft)
-		if err == nil {
-			// SetResourceCollections and SetResourceTags replace the whole
-			// set, but requirement 01 says a second save of the same
-			// reference may only add what the user chose: the record keeps
-			// the collections and tags it already had. Merge with what is
-			// stored rather than sending only this form's choices.
-			err = addCollections(ctx, library, result.Resource.ID, collections)
-		}
-		if err == nil && len(tags) > 0 {
-			err = addTags(ctx, library, result.Resource.ID, tags)
-		}
-		publish(func() {
-			if !q.Alive() {
-				return
-			}
-			q.Busy = false
-			if err != nil {
-				q.Message = "保存失败：" + err.Error()
-				return
-			}
-			message := "已保存：" + result.Resource.Name
-			if !result.Created {
-				message = "已收藏（复用原记录）：" + result.Resource.Name
-			}
-			q.reset()
-			if q.OnSaved != nil {
-				// The main window shows the same library: it reads again so
-				// its list is not stale, and it shows the message, because
-				// this window is about to hide.
-				q.OnSaved(message)
-			}
-			if q.Hide != nil {
-				q.Hide()
-			}
-		})
-	}()
 }
 
 // addCollections adds the chosen collections to those the record already

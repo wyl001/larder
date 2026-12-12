@@ -83,7 +83,7 @@ func TestSearchPerformance(t *testing.T) {
 			query := spec.Query
 			keyword := strings.TrimSpace(query.Keyword)
 			app.Query = query
-			app.Keyword = keyword
+			app.Keyword.Set(keyword)
 			app.appliedKeyword = ""
 
 			started := time.Now()
@@ -140,9 +140,9 @@ func waitSearchPublished(t *testing.T, h *harness) {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		h.queue.drain()
-		if !h.app.Searching {
-			if h.app.SearchError != "" {
-				t.Fatalf("查询失败：%s", h.app.SearchError)
+		if !h.app.Searching.Peek() {
+			if h.app.SearchError.Peek() != "" {
+				t.Fatalf("查询失败：%s", h.app.SearchError.Peek())
 			}
 			return
 		}

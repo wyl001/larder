@@ -6,370 +6,365 @@ import (
 	"github.com/wyl001/larder/internal/domain"
 	"github.com/wyl001/larder/internal/service"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+)
+
+// The navigation's shared styles. Every row of every section is one of these
+// bundles, so a navigation of a thousand collections mounts cheaply.
+var (
+	sidebarStyle       = s.Of(s.Width(236), s.Height(s.Fill), s.Background(palette.Sidebar))
+	sidebarHeaderStyle = s.Of(
+		s.Height(64), s.Padding(16, 16), s.Gap(10), s.Align(s.Center),
+		s.BorderColor(palette.Hairline), s.BorderWidth(0, 0, 1, 0),
+	)
+	sidebarFooterStyle = s.Of(
+		s.Padding(10, 12), s.Gap(8),
+		s.BorderColor(palette.Hairline), s.BorderWidth(1, 0, 0, 0),
+	)
+	sidebarScrollStyle = s.Of(s.Grow(1), s.Padding(8, 8))
+	navRowHover        = s.Hover(s.Background(palette.RowHover))
+	navSectionRowStyle = s.Of(s.Height(30), s.Padding(0, 8), s.Radius(8), s.Gap(6), navRowHover)
+	navItemRowStyle    = s.Of(s.Height(32), s.Padding(0, 8), s.Radius(8), s.Gap(8), navRowHover)
+	navLeafRowStyle    = s.Of(navSectionRowStyle, navRowHover)
+	navLabelStyle      = s.Of(s.Grow(1), s.FontSize(12), s.NoWrap(true))
+	navSectionLabel    = s.Of(s.Grow(1), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
+	navArrowStyle      = s.Of(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+	emptyNavStyle      = s.Of(s.TextColor(palette.TextFaint), s.FontSize(11), s.Padding(4, 28))
+	warningRowStyle    = s.Of(s.Gap(6))
+	warningTextStyle   = s.Of(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 )
 
 // sidebar draws the index: the product identity, the scopes that narrow the
 // library, and the quick-capture entry. Low-frequency management lives in
 // section menus so the pane stays readable.
-func (a *App) sidebar(c *ui.Context, t themeTokens) {
-	ui.Column(c).Width(236).FillHeight().Background(t.Sidebar).Children(func() {
-		ui.Row(c).Height(64).Padding(16, 16).Gap(10).AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).BorderColor(t.Hairline).Children(func() {
-			brandMark(c, t)
-			ui.Column(c).Grow(1).Gap(1).Children(func() {
-				ui.Text(c, "Larder").FontSize(14).FontWeight(600).SingleLine()
-				ui.Text(c, "本地资料库").FontSize(11).TextColor(t.Theme.TextMuted).SingleLine()
+func (a *App) sidebar() {
+	ui.Column().Style(sidebarStyle).Children(func() {
+		ui.Row().Style(sidebarHeaderStyle).Children(func() {
+			brandMark()
+			ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {
+				ui.Text("Larder").Style(s.FontSize(14), s.FontWeight(s.Semibold), s.NoWrap(true))
+				ui.Text("本地资料库").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 			})
 		})
-		ui.Scroll(c).Grow(1).Padding(8, 8).Children(func() {
-			a.navTree(c, t)
+		ui.ScrollView().Style(sidebarScrollStyle).Children(func() {
+			a.navTree()
 			// Leave room below the last row, as a document's paragraph space.
-			ui.Box(c).Height(12)
+			ui.Box().Style(s.Height(12))
 		})
-		a.sidebarFooter(c, t)
+		a.sidebarFooter()
 	})
 }
 
-func (a *App) navTree(c *ui.Context, t themeTokens) {
-	active := a.activeKey()
-	tree := ui.TreeBase(c)
-	tree.Root.Gap(1).Children(func() {
-		// Everything.
-		c.Key("nav:all")
-		item := tree.Item(nil)
-		row := item.Row.Height(32).Padding(0, 8).Radius(8).Gap(8)
-		selected := active == ""
-		if selected {
-			row.Background(t.AccentSoft)
-			row.AccessSelected(true)
-		} else if row.Hovered() {
-			row.Background(t.RowHover)
-		}
-		row.Children(func() {
-			icon := ui.Icon(c, icon("layers")).Size(16, 16)
-			if selected {
-				icon.TextColor(t.Theme.Accent)
-			} else {
-				icon.TextColor(t.Theme.TextMuted)
-			}
-			label := ui.Text(c, "全部资源").Grow(1).FontSize(12).SingleLine()
-			if selected {
-				label.FontWeight(600).TextColor(t.Theme.Accent)
-			}
-			a.navCount(c, t, a.Counts.Total, selected, true)
+func (a *App) navTree() {
+	ui.Column().Style(s.Gap(1)).Children(func() {
+		a.navAllRow()
+		ui.Show(a.bound(func() bool { return a.activeKey() == filterResultKey }), func() {
+			a.navFilterResultRow()
 		})
-		if row.Clicked() {
-			a.chooseNothing()
-		}
+		a.navSection("类型", groupTypes, a.typeSection)
+		a.navSection("集合", groupCollections, a.collectionSection)
+		a.navSection("标签", groupTags, a.tagSection)
+	})
+}
 
-		if active == filterResultKey {
-			c.Key("nav:filter-result")
-			item := tree.Item(nil)
-			row := item.Row.Height(32).Padding(0, 8).PaddingStart(24).Radius(8).Gap(8).Background(t.AccentSoft)
-			row.AccessSelected(true)
-			row.Children(func() {
-				ui.Icon(c, icon("sliders-horizontal")).Size(15, 15).TextColor(t.Theme.Accent)
-				ui.Text(c, "筛选结果").Grow(1).FontSize(12).FontWeight(600).TextColor(t.Theme.Accent)
+// navSection draws one collapsible group: its header, and its rows while the
+// section is open. The header's arrow turns as the section closes, and the
+// section's own rows are made only while it shows.
+func (a *App) navSection(title, key string, rows func()) {
+	open := a.openSignal(key)
+	ui.Row().Style(navSectionRowStyle).Children(func() {
+		ui.Icon(icon("chevron-down")).Style(navArrowStyle, s.Rotate(func() float32 {
+			if open.Get() {
+				return 0
+			}
+			return -90
+		}))
+		label := ui.Text(title).Style(navSectionLabel)
+		label.OnClick(func() { open.Set(!open.Peek()) })
+		switch key {
+		case groupCollections:
+			plus := smallIconButton("plus", "新建集合")
+			plus.OnClick(func() { a.openNewCollection("") })
+			more := smallIconButton("ellipsis", "集合操作")
+			more.PopoverMenuButton(a.collectionSectionMenu)
+		case groupTags:
+			plus := smallIconButton("plus", "新建标签")
+			plus.OnClick(func() {
+				a.TagName.Set("")
+				a.openNewTag()
+			})
+			more := smallIconButton("ellipsis", "标签操作")
+			more.PopoverMenuButton(a.tagSectionMenu)
+		}
+	})
+	ui.Show(open, rows)
+}
+
+// navAllRow is the whole-library scope, always first.
+func (a *App) navAllRow() {
+	selected := a.bound(func() bool { return a.activeKey() == "" })
+	ui.Row().Style(dynamicAttr(func() s.Attr {
+		return s.Of(navItemRowStyle, s.When(selected, s.Background(palette.AccentSoft)))
+	})).Children(func() {
+		ui.Icon(icon("layers")).Style(
+			s.Width(16), s.Height(16),
+			s.TextColor(func() s.Color {
+				if selected() {
+					return s.Palette.Accent
+				}
+				return s.Palette.TextMuted
+			}),
+		)
+		ui.Text("全部资源").Style(navLabelStyle, navSelectedText(selected))
+		a.navCount(a.bound(func() int { return a.Counts.Total }), selected, true)
+	}).OnClick(func() { a.chooseNothing() })
+}
+
+// navFilterResultRow names a combination of filters, when one is set.
+func (a *App) navFilterResultRow() {
+	ui.Row().Style(s.Of(navItemRowStyle, s.PaddingStart(24), s.Background(palette.AccentSoft))).Children(func() {
+		ui.Icon(icon("sliders-horizontal")).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.Accent))
+		ui.Text("筛选结果").Style(navLabelStyle, s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent))
+	})
+}
+
+// navSelectedText is the look of a chosen row's label.
+func navSelectedText(selected func() bool) s.Attr {
+	return s.TextColor(func() s.Color {
+		if selected() {
+			return s.Palette.Accent
+		}
+		return s.Palette.Text
+	})
+}
+
+// navSelectedWeight is the weight of a chosen row's label.
+func navSelectedWeight(selected func() bool) s.Attr {
+	return s.FontWeight(func() s.Weight {
+		if selected() {
+			return s.Semibold
+		}
+		return s.Regular
+	})
+}
+
+func (a *App) typeSection() {
+	ui.Dynamic(func() {
+		for _, typ := range []domain.Type{
+			domain.TypeFile, domain.TypeFolder, domain.TypeURL,
+			domain.TypeGitRepo, domain.TypeImage, domain.TypeVideo,
+		} {
+			typ := typ
+			selected := a.bound(func() bool { return a.activeKey() == "type:"+string(typ) })
+			ui.Row().Style(dynamicAttr(func() s.Attr {
+				return s.Of(navItemRowStyle, s.PaddingStart(28), s.When(selected, s.Background(palette.AccentSoft)))
+			})).Children(func() {
+				svg, fg, _ := typeVisual(typ)
+				ui.Icon(svg).Style(s.Width(15), s.Height(15), s.TextColor(fg))
+				ui.Text(typ.String()).Style(navLabelStyle, navSelectedText(selected), navSelectedWeight(selected))
+				a.navCount(a.bound(func() int { return a.Counts.ByType[typ] }), selected, false)
+			}).OnClick(func() { a.chooseType(typ) })
+		}
+	})
+}
+
+func (a *App) collectionSection() {
+	ui.Show(a.bound(func() bool { return len(a.Collections) == 0 }), func() {
+		ui.Text("还没有集合").Style(emptyNavStyle)
+	})
+	ui.For(
+		tracked(a, func() []*service.CollectionNode { return a.Collections }),
+		func(node *service.CollectionNode) string { return node.Collection.ID },
+		func(node *service.CollectionNode) { a.navCollection(node) },
+	)
+}
+
+func (a *App) tagSection() {
+	ui.Show(a.bound(func() bool { return len(a.Tags) == 0 }), func() {
+		ui.Text("还没有标签").Style(emptyNavStyle)
+	})
+	ui.For(
+		tracked(a, func() []domain.Tag { return a.Tags }),
+		func(tag domain.Tag) string { return tag.ID },
+		func(tag domain.Tag) { a.navTag(tag) },
+	)
+}
+
+// navCollection draws one collection and, while it is open, its children.
+func (a *App) navCollection(node *service.CollectionNode) {
+	collection := node.Collection
+	selected := a.bound(func() bool { return a.activeKey() == "collection:"+collection.ID })
+	hasChildren := len(node.Children) > 0
+	open := a.openSignal(collection.ID)
+	ui.Column().Children(func() {
+		ui.Row().Style(dynamicAttr(func() s.Attr {
+			style := s.Of(navLeafRowStyle, s.PaddingStart(12), s.When(selected, s.Background(palette.AccentSoft)))
+			return style
+		})).Children(func() {
+			if hasChildren {
+				arrow := ui.Icon(icon("chevron-down")).Style(navArrowStyle, s.Rotate(func() float32 {
+					if open.Get() {
+						return 0
+					}
+					return -90
+				}))
+				arrow.OnClick(func() { open.Set(!open.Peek()) })
+			} else {
+				ui.Box().Style(s.Width(13), s.Height(13))
+			}
+			ui.Icon(icon("library")).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+			ui.Text(collection.Name).Style(navLabelStyle, navSelectedText(selected), navSelectedWeight(selected))
+			a.navCount(a.bound(func() int { return a.Counts.ByCollection[collection.ID] }), selected, false)
+		}).OnClick(func() {
+			a.chooseCollection(collection)
+		}).ContextMenu(func(m *ui.Menu) {
+			a.collectionMenu(m, collection.ID)
+		})
+		if hasChildren {
+			ui.Show(open, func() {
+				ui.Column().Children(func() {
+					ui.For(
+						tracked(a, func() []*service.CollectionNode { return node.Children }),
+						func(child *service.CollectionNode) string { return child.Collection.ID },
+						func(child *service.CollectionNode) { a.navCollection(child) },
+					)
+				})
 			})
 		}
-
-		// Types.
-		openTypes := a.Open[groupTypes]
-		c.Key("nav:section:types")
-		typeSection := tree.Item(&openTypes)
-		typeRow := typeSection.Row.Height(30).Padding(0, 8).Radius(8).Gap(6)
-		if typeRow.Hovered() {
-			typeRow.Background(t.RowHover)
-		}
-		typeRow.Children(func() {
-			arrow := ui.Icon(c, icon("chevron-down")).Size(14, 14).TextColor(t.Theme.TextMuted)
-			if !openTypes {
-				arrow.Rotate(-90)
-			}
-			if arrow.Clicked() {
-				openTypes = !openTypes
-			}
-			label := ui.Text(c, "类型").Grow(1).FontSize(11).FontWeight(600).TextColor(t.Theme.TextMuted)
-			label.OnClick(func() { openTypes = !openTypes })
-		})
-		typeSection.Group(func() {
-			for _, typ := range []domain.Type{
-				domain.TypeFile, domain.TypeFolder, domain.TypeURL,
-				domain.TypeGitRepo, domain.TypeImage, domain.TypeVideo,
-			} {
-				c.Key("nav:type:" + string(typ))
-				typeItem := tree.Item(nil)
-				typeRow := typeItem.Row.Height(30).Padding(0, 8).PaddingStart(28).Radius(8).Gap(8)
-				selected := active == "type:"+string(typ)
-				if selected {
-					typeRow.Background(t.AccentSoft)
-					typeRow.AccessSelected(true)
-				} else if typeRow.Hovered() {
-					typeRow.Background(t.RowHover)
-				}
-				typeRow.Children(func() {
-					svg, fg, _ := typeVisual(t, typ)
-					icon := ui.Icon(c, svg).Size(15, 15).TextColor(fg)
-					_ = icon
-					label := ui.Text(c, typ.String()).Grow(1).FontSize(12).SingleLine()
-					if selected {
-						label.FontWeight(600).TextColor(t.Theme.Accent)
-					}
-					a.navCount(c, t, a.Counts.ByType[typ], selected, false)
-				})
-				if typeRow.Clicked() {
-					a.chooseType(typ)
-				}
-			}
-		})
-		a.Open[groupTypes] = openTypes
-
-		// Collections.
-		openCollections := a.Open[groupCollections]
-		c.Key("nav:section:collections")
-		collectionSection := tree.Item(&openCollections)
-		collectionRow := collectionSection.Row.Height(30).Padding(0, 8).Radius(8).Gap(6)
-		if collectionRow.Hovered() {
-			collectionRow.Background(t.RowHover)
-		}
-		collectionRow.Children(func() {
-			arrow := ui.Icon(c, icon("chevron-down")).Size(14, 14).TextColor(t.Theme.TextMuted)
-			if !openCollections {
-				arrow.Rotate(-90)
-			}
-			if arrow.Clicked() {
-				openCollections = !openCollections
-			}
-			label := ui.Text(c, "集合").Grow(1).FontSize(11).FontWeight(600).TextColor(t.Theme.TextMuted)
-			label.OnClick(func() { openCollections = !openCollections })
-			plus := iconButton(c, t, "plus", "新建集合").Size(22, 22)
-			if plus.Clicked() {
-				a.openNewCollection("")
-			}
-			more := iconButton(c, t, "ellipsis", "集合操作").Size(22, 22)
-			more.PopoverMenuButton(a.collectionSectionMenu)
-		})
-		collectionSection.Group(func() {
-			if len(a.Collections) == 0 {
-				ui.Text(c, "还没有集合").TextColor(t.TextFaint).FontSize(11).Padding(4, 28)
-			}
-			for _, node := range a.Collections {
-				a.navCollection(c, t, tree, node, active)
-			}
-		})
-		a.Open[groupCollections] = openCollections
-
-		// Tags.
-		openTags := a.Open[groupTags]
-		c.Key("nav:section:tags")
-		tagSection := tree.Item(&openTags)
-		tagRow := tagSection.Row.Height(30).Padding(0, 8).Radius(8).Gap(6)
-		if tagRow.Hovered() {
-			tagRow.Background(t.RowHover)
-		}
-		tagRow.Children(func() {
-			arrow := ui.Icon(c, icon("chevron-down")).Size(14, 14).TextColor(t.Theme.TextMuted)
-			if !openTags {
-				arrow.Rotate(-90)
-			}
-			if arrow.Clicked() {
-				openTags = !openTags
-			}
-			label := ui.Text(c, "标签").Grow(1).FontSize(11).FontWeight(600).TextColor(t.Theme.TextMuted)
-			label.OnClick(func() { openTags = !openTags })
-			plus := iconButton(c, t, "plus", "新建标签").Size(22, 22)
-			if plus.Clicked() {
-				a.TagName = ""
-				a.RenamingTag, a.TagTarget = true, ""
-			}
-			more := iconButton(c, t, "ellipsis", "标签操作").Size(22, 22)
-			more.PopoverMenuButton(a.tagSectionMenu)
-		})
-		tagSection.Group(func() {
-			if len(a.Tags) == 0 {
-				ui.Text(c, "还没有标签").TextColor(t.TextFaint).FontSize(11).Padding(4, 28)
-			}
-			for _, tag := range a.Tags {
-				c.Key("nav:tag:" + tag.ID)
-				tagItem := tree.Item(nil)
-				tagRow := tagItem.Row.Height(30).Padding(0, 8).PaddingStart(28).Radius(8).Gap(8)
-				selected := active == "tag:"+tag.ID
-				if selected {
-					tagRow.Background(t.AccentSoft)
-					tagRow.AccessSelected(true)
-				} else if tagRow.Hovered() {
-					tagRow.Background(t.RowHover)
-				}
-				tagRow.Children(func() {
-					ui.Icon(c, icon("tag")).Size(14, 14).TextColor(t.Theme.TextMuted)
-					label := ui.Text(c, "#"+tag.Name).Grow(1).FontSize(12).SingleLine()
-					if selected {
-						label.FontWeight(600).TextColor(t.Theme.Accent)
-					}
-					a.navCount(c, t, a.Counts.ByTag[tag.ID], selected, false)
-				})
-				if tagRow.Clicked() {
-					a.chooseTag(tag)
-				}
-			}
-		})
-		a.Open[groupTags] = openTags
 	})
 }
 
-func (a *App) navCollection(c *ui.Context, t themeTokens, tree ui.TreeParts, node *service.CollectionNode, active string) {
-	collection := node.Collection
-	c.Key("nav:collection:" + collection.ID)
-	open := a.Open[collection.ID]
-	var item ui.TreeItemParts
-	if len(node.Children) > 0 {
-		item = tree.Item(&open)
-	} else {
-		item = tree.Item(nil)
-	}
-	row := item.Row.Height(30).Padding(0, 8).PaddingStart(12 + float32(item.Depth())*12).Radius(8).Gap(6)
-	selected := active == "collection:"+collection.ID
-	if selected {
-		row.Background(t.AccentSoft)
-		row.AccessSelected(true)
-	} else if row.Hovered() {
-		row.Background(t.RowHover)
-	}
-	row.Children(func() {
-		if len(node.Children) > 0 {
-			arrow := ui.Icon(c, icon("chevron-down")).Size(13, 13).TextColor(t.Theme.TextMuted)
-			if !open {
-				arrow.Rotate(-90)
-			}
-			if arrow.Clicked() {
-				open = !open
-			}
-		} else {
-			ui.Box(c).Size(13, 13)
-		}
-		ui.Icon(c, icon("library")).Size(14, 14).TextColor(t.Theme.TextMuted)
-		label := ui.Text(c, collection.Name).Grow(1).FontSize(12).SingleLine()
-		if selected {
-			label.FontWeight(600).TextColor(t.Theme.Accent)
-		}
-		a.navCount(c, t, a.Counts.ByCollection[collection.ID], selected, false)
+func (a *App) navTag(tag domain.Tag) {
+	selected := a.bound(func() bool { return a.activeKey() == "tag:"+tag.ID })
+	ui.Row().Style(dynamicAttr(func() s.Attr {
+		return s.Of(navChildRowStyle, s.When(selected, s.Background(palette.AccentSoft)))
+	})).Children(func() {
+		ui.Icon(icon("tag")).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+		ui.Text("#"+tag.Name).Style(navLabelStyle, navSelectedText(selected), navSelectedWeight(selected))
+		a.navCount(a.bound(func() int { return a.Counts.ByTag[tag.ID] }), selected, false)
+	}).OnClick(func() {
+		a.chooseTag(tag)
 	})
-	if row.Clicked() {
-		a.chooseCollection(collection)
-	}
-	row.ContextMenu(func(m *ui.Menu) {
-		a.collectionMenu(m, collection.ID)
-	})
-	if len(node.Children) > 0 {
-		item.Group(func() {
-			for _, child := range node.Children {
-				a.navCollection(c, t, tree, child, active)
-			}
-		})
-	}
-	a.Open[collection.ID] = open
 }
 
-func (a *App) navCount(c *ui.Context, t themeTokens, n int, selected bool, showZero bool) {
-	if n == 0 && !showZero {
+// navCount is the small total beside a row. A zero shows only where the
+// section always shows its count, so a quiet tag stays quiet.
+func (a *App) navCount(n func() int, selected func() bool, showZero bool) {
+	if showZero {
+		ui.Text(func() string { return fmt.Sprint(n()) }).Style(
+			s.FontSize(10), s.NoWrap(true),
+			s.TextColor(func() s.Color {
+				if selected() {
+					return s.Palette.Accent
+				}
+				return palette.TextFaint
+			}),
+		)
 		return
 	}
-	text := ui.Text(c, fmt.Sprint(n)).FontSize(10).SingleLine()
-	if selected {
-		text.TextColor(t.Theme.Accent)
-	} else {
-		text.TextColor(t.TextFaint)
-	}
+	ui.Show(func() bool { return n() > 0 }, func() {
+		ui.Text(func() string { return fmt.Sprint(n()) }).Style(
+			s.FontSize(10), s.NoWrap(true),
+			s.TextColor(func() s.Color {
+				if selected() {
+					return s.Palette.Accent
+				}
+				return palette.TextFaint
+			}),
+		)
+	})
 }
 
-func (a *App) sidebarFooter(c *ui.Context, t themeTokens) {
-	ui.Column(c).Padding(10, 12).Gap(8).BorderWidth(1, 0, 0, 0).BorderColor(t.Hairline).Children(func() {
-		if a.ShortcutError != nil {
-			ui.Row(c).Gap(6).Children(func() {
-				ui.Icon(c, icon("alert-triangle")).Size(14, 14).TextColor(t.Theme.Warning)
-				ui.Text(c, "全局快捷键已被占用，请用「快速收藏」按钮").FontSize(10).TextColor(t.Theme.TextMuted)
-			})
-		}
-		if a.TrayError != nil {
-			ui.Row(c).Gap(6).Children(func() {
-				ui.Icon(c, icon("alert-triangle")).Size(14, 14).TextColor(t.Theme.Warning)
-				ui.Text(c, "托盘图标不可用，可用快捷键或再次启动恢复窗口").FontSize(10).TextColor(t.Theme.TextMuted)
-			})
-		}
-		quick := ui.Button(c, "").Label("快速收藏").FillWidth().Padding(7, 9).Radius(9).Gap(8)
-		quick.Children(func() {
-			ui.Icon(c, icon("zap")).Size(15, 15).TextColor(t.Theme.Accent)
-			ui.Text(c, "快速收藏").Grow(1).FontSize(12).FontWeight(600).SingleLine()
-			ui.Text(c, shortcutHint()).FontSize(10).TextColor(t.TextFaint)
+func (a *App) sidebarFooter() {
+	ui.Column().Style(sidebarFooterStyle).Children(func() {
+		ui.Show(func() bool { return a.ShortcutError.Get() != nil }, func() {
+			a.warningRow("全局快捷键已被占用，请用「快速收藏」按钮")
 		})
-		if quick.Clicked() && a.OpenQuick != nil && a.Quick != nil && !a.Busy {
-			a.OpenQuick()
-		}
+		ui.Show(func() bool { return a.TrayError.Get() != nil }, func() {
+			a.warningRow("托盘图标不可用，可用快捷键或再次启动恢复窗口")
+		})
+		quick := ui.Button("").Label("快速收藏").Style(s.Width(s.Fill), s.Padding(7, 9), s.Radius(9), s.Gap(8))
+		quick.Children(func() {
+			ui.Icon(icon("zap")).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.Accent))
+			ui.Text("快速收藏").Style(s.Grow(1), s.FontSize(12), s.FontWeight(s.Semibold), s.NoWrap(true))
+			ui.Text(shortcutHint()).Style(s.FontSize(10), s.TextColor(palette.TextFaint))
+		})
+		quick.OnClick(func() {
+			if a.OpenQuick != nil && a.Quick != nil && !a.Busy.Peek() {
+				a.OpenQuick()
+			}
+		})
+	})
+}
+
+func (a *App) warningRow(text string) {
+	ui.Row().Style(warningRowStyle).Children(func() {
+		ui.Icon(icon("alert-triangle")).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Warning))
+		ui.Text(text).Style(warningTextStyle)
 	})
 }
 
 // openNewCollection is shared by the sidebar's plain + button and menus.
 func (a *App) openNewCollection(parent string) {
-	a.CollectionName, a.CollectionParent = "", parent
+	a.CollectionName.Set("")
+	a.CollectionParent = parent
 	a.RenamingCollection, a.CollectionTarget = false, ""
-	a.EditingCollection = true
+	a.EditingCollection.Set(true)
 }
 
 func (a *App) collectionSectionMenu(m *ui.Menu) {
-	if m.Item("新建集合").Chosen() {
+	m.Item("新建集合").OnClick(func() {
 		a.openNewCollection("")
-	}
+	})
 	id := a.Query.CollectionID
 	if id == "" {
 		return
 	}
 	m.Separator()
-	if m.Item("新建子集合").Chosen() {
+	m.Item("新建子集合").OnClick(func() {
 		a.openNewCollection(id)
-	}
-	if m.Item("重命名集合").Chosen() {
+	})
+	m.Item("重命名集合").OnClick(func() {
 		a.OpenRenameCollection(domain.Collection{ID: id, Name: a.collectionName(id)})
-	}
-	if m.Item("移动集合").Chosen() {
-		a.MoveTarget, a.MoveParent, a.MoveMessage = id, "", ""
-		a.MovingCollection = true
-	}
-	if m.Item("删除集合").Chosen() {
+	})
+	m.Item("移动集合").OnClick(func() {
+		a.startMoveCollection(id)
+	})
+	m.Item("删除集合").OnClick(func() {
 		a.deleteCollection(id)
-	}
+	})
 }
 
 func (a *App) collectionMenu(m *ui.Menu, id string) {
-	if m.Item("新建子集合").Chosen() {
+	m.Item("新建子集合").OnClick(func() {
 		a.openNewCollection(id)
-	}
-	if m.Item("重命名集合").Chosen() {
+	})
+	m.Item("重命名集合").OnClick(func() {
 		a.OpenRenameCollection(domain.Collection{ID: id, Name: a.collectionName(id)})
-	}
-	if m.Item("移动集合").Chosen() {
-		a.MoveTarget, a.MoveParent, a.MoveMessage = id, "", ""
-		a.MovingCollection = true
-	}
-	if m.Item("删除集合").Chosen() {
+	})
+	m.Item("移动集合").OnClick(func() {
+		a.startMoveCollection(id)
+	})
+	m.Item("删除集合").OnClick(func() {
 		a.deleteCollection(id)
-	}
+	})
 }
 
 func (a *App) tagSectionMenu(m *ui.Menu) {
-	if m.Item("新建标签").Chosen() {
-		a.TagName = ""
-		a.RenamingTag, a.TagTarget = true, ""
-	}
+	m.Item("新建标签").OnClick(func() {
+		a.TagName.Set("")
+		a.openNewTag()
+	})
 	id := a.Query.TagID
 	if id == "" {
 		return
 	}
 	m.Separator()
-	if m.Item("重命名标签").Chosen() {
+	m.Item("重命名标签").OnClick(func() {
 		a.renameTag(domain.Tag{ID: id, Name: a.tagName(id)})
-	}
-	if m.Item("删除标签").Chosen() {
+	})
+	m.Item("删除标签").OnClick(func() {
 		a.deleteTag(id)
-	}
+	})
 }
