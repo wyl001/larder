@@ -26,11 +26,20 @@ var (
 	viewToggleStyle      = s.Of(s.Padding(2), s.Radius(9), s.Background(palette.Chip), s.Gap(1))
 	viewToggleButtonBase = s.Of(s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center), s.Radius(7),
 		s.Hover(s.Background(palette.RowHover)))
-	listRowStyle  = s.Of(s.Height(54), s.Padding(0, 10), s.Gap(10), s.Align(s.Center))
-	listStyle     = s.Of(s.Grow(1), s.Padding(12, 24), s.Gap(2))
-	gridStyle     = s.Of(s.Grow(1), s.Padding(12, 24))
+	// A list row is a box as wide as the list, and it stacks what the row
+	// function makes: horizontal is what puts the row's parts side by side
+	// from the left edge. Align(Center) centres them down the row, and the
+	// row function's own ui.Row() grows across it.
+	listRowStyle = s.Of(s.Direction(s.Horizontal), s.Height(54), s.Padding(0, 10), s.Gap(10), s.Align(s.Center))
+	listStyle    = s.Of(s.Grow(1), s.Padding(12, 24), s.Gap(2))
+	gridStyle    = s.Of(s.Grow(1), s.Padding(12, 24))
+	// A grid cell is already as wide as its column and as high as the row
+	// (the grid sizes it), so the card must not ask for the width of the
+	// row: Width(Fill) here made every cell claim the whole row, and the
+	// cells shared it among themselves instead of the columns the grid
+	// fitted. The card inside fills the cell on its own.
 	gridCardStyle = s.Of(
-		s.Width(s.Fill), s.Height(s.Fill), s.Padding(8), s.Radius(12),
+		s.Padding(8), s.Radius(12),
 		s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(palette.Hairline),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 	)
