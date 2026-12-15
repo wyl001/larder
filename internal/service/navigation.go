@@ -30,30 +30,40 @@ type Navigation struct {
 func (l *Library) Navigation(ctx context.Context) (Navigation, error) {
 	var navigation Navigation
 	err := l.database.Access(ctx, func(session *store.Session) error {
-		flat, err := session.ListCollections()
-		if err != nil {
-			return err
-		}
-		tags, err := session.ListTags()
-		if err != nil {
-			return err
-		}
-		counts, err := session.NavigationCounts()
-		if err != nil {
-			return err
-		}
-		navigation.Collections = buildTree(flat)
-		navigation.Tags = tags
-		navigation.Counts = Counts{
-			Total:        counts.Total,
-			ByType:       make(map[domain.Type]int, len(counts.ByType)),
-			ByCollection: counts.ByCollection,
-			ByTag:        counts.ByTag,
-		}
-		for kind, count := range counts.ByType {
-			navigation.Counts.ByType[domain.Type(kind)] = count
-		}
-		return nil
+		var err error
+		navigation, err = navigationOf(session)
+		return err
 	})
 	return navigation, err
+}
+
+// navigationOf reads the snapshot through session. It is separate so a search
+// that also needs the sidebar can read both in one Access callback, and the
+// two halves describe the same library moment.
+func navigationOf(session *store.Session) (Navigation, error) {
+	var navigation Navigation
+	flat, err := session.ListCollections()
+	if err != nil {
+		return Navigation{}, err
+	}
+	tags, err := session.ListTags()
+	if err != nil {
+		return Navigation{}, err
+	}
+	counts, err := session.NavigationCounts()
+	if err != nil {
+		return Navigation{}, err
+	}
+	navigation.Collections = buildTree(flat)
+	navigation.Tags = tags
+	navigation.Counts = Counts{
+		Total:        counts.Total,
+		ByType:       make(map[domain.Type]int, len(counts.ByType)),
+		ByCollection: counts.ByCollection,
+		ByTag:        counts.ByTag,
+	}
+	for kind, count := range counts.ByType {
+		navigation.Counts.ByType[domain.Type(kind)] = count
+	}
+	return navigation, nil
 }

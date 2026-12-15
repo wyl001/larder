@@ -476,3 +476,34 @@ func TestNavigationKeepsThePageInsteadOfFlashingSkeletons(t *testing.T) {
 		t.Fatalf("视频应无结果：%+v", h.app.Items)
 	}
 }
+
+// TestKeywordSearchDoesNotRereadNavigation guards the search path's cost: a
+// keyword narrows the list, and the global navigation counts cannot change
+// with it, so the query must not carry four count reads and the collection
+// tree. A row written behind the app's back is only visible through an
+// explicit navigation read, which makes the difference observable.
+func TestKeywordSearchDoesNotRereadNavigation(t *testing.T) {
+	h := newHarness(t)
+	h.addNamedFile(t, "导航缓存.txt")
+	h.app.Reload()
+	waitIdle(t, h)
+
+	err := h.db.Access(context.Background(), func(session *store.Session) error {
+		_, err := session.Execute("INSERT INTO tags (id, name) VALUES ('direct', '直插标签')")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h.typeSearch(t, "导航")
+	if len(h.app.Tags) != 0 {
+		t.Fatalf("关键词搜索重读了导航：%+v", h.app.Tags)
+	}
+
+	h.app.Reload()
+	waitIdle(t, h)
+	if len(h.app.Tags) != 1 || h.app.Tags[0].Name != "直插标签" {
+		t.Fatalf("重新加载没有读到导航：%+v", h.app.Tags)
+	}
+}

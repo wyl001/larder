@@ -545,11 +545,11 @@ func (a *App) gridCard(item domain.Resource, r ui.ListRow) {
 			s.Height(146), s.Radius(8), s.Background(s.Palette.SurfacePressed),
 			s.Overflow(s.Clip), s.Width(s.Fill),
 		).Children(func() {
+			sig := a.thumbSignal(item.ID)
 			ui.Dynamic(func() {
-				// The first pass queues the decode and shows the type; the
-				// publish that lands it bumps the model, and this cell shows
-				// the picture then.
-				a.Rev.Get()
+				// This record's own revision is what a decoded preview bumps;
+				// the first pass queues the decode and shows the type.
+				sig.Get()
 				if bitmap := a.ensureThumbnail(item); bitmap != nil {
 					ui.Image(bitmap).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(8))
 					return

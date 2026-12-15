@@ -18,8 +18,22 @@ import (
 // stored. It never opens a file, looks at a path or goes online, so a result
 // list is as available offline as the library itself.
 func (l *Library) Search(ctx context.Context, query domain.Query) (domain.Page, error) {
+	page, _, err := l.search(ctx, query, false)
+	return page, err
+}
+
+// SearchWithNavigation reads one page and, when withNavigation is true, the
+// navigation snapshot in the same Access callback. The list and the sidebar
+// then describe one library moment instead of two reads that a write could
+// separate, and a reload pays for one gate acquisition instead of two.
+func (l *Library) SearchWithNavigation(ctx context.Context, query domain.Query, withNavigation bool) (domain.Page, Navigation, error) {
+	return l.search(ctx, query, withNavigation)
+}
+
+func (l *Library) search(ctx context.Context, query domain.Query, withNavigation bool) (domain.Page, Navigation, error) {
 	query.Keyword = foldKeyword(query.Keyword)
 	var page domain.Page
+	var navigation Navigation
 	err := l.database.Access(ctx, func(session *store.Session) error {
 		list, more, err := session.SearchResources(query)
 		if err != nil {
@@ -30,15 +44,18 @@ func (l *Library) Search(ctx context.Context, query domain.Query) (domain.Page, 
 			last := domain.CursorOf(list[len(list)-1])
 			page.Next = &last
 		}
-		return nil
+		if withNavigation {
+			navigation, err = navigationOf(session)
+		}
+		return err
 	})
 	if err != nil {
-		return domain.Page{}, err
+		return domain.Page{}, Navigation{}, err
 	}
 	for i := range page.Resources {
 		page.Resources[i].Path = readablePath(page.Resources[i].URI)
 	}
-	return page, nil
+	return page, navigation, nil
 }
 
 // foldKeyword normalizes a keyword the way searchText folds the stored text:

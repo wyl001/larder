@@ -1,7 +1,12 @@
 package ui
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	_ "image/gif"  // image.DecodeConfig, the formats DecodeBitmapScaled reads
+	_ "image/jpeg" // image.DecodeConfig
+	_ "image/png"  // image.DecodeConfig
 	"os"
 	"time"
 
@@ -14,7 +19,12 @@ const (
 	thumbConcurrent = 3
 	thumbLimit      = 120
 	thumbMaxSide    = 512
-	thumbMaxBytes   = 128 << 20
+	// A preview is drawn at 512 pixels a side, so a file far larger than a
+	// normal photo buys nothing and costs memory three decodes at a time. The
+	// byte bound limits what is read; the pixel bound limits what is decoded,
+	// which a small, highly compressed image can make much larger.
+	thumbMaxBytes  = 32 << 20
+	thumbMaxPixels = 32_000_000
 )
 
 type thumbnailState uint8
@@ -45,6 +55,21 @@ type thumbnailCache struct {
 	entries map[string]*thumbnailEntry
 	queue   []thumbnailRequest
 	active  int
+}
+
+// thumbSignal is the revision a grid cell follows for one record's preview.
+// It is looked up while the view is built, so it is made there when missing,
+// as the navigation's open signals are; a decode writes it from a posted task.
+func (a *App) thumbSignal(id string) *ui.Signal[uint64] {
+	if a.thumbs == nil {
+		a.thumbs = map[string]*ui.Signal[uint64]{}
+	}
+	sig, ok := a.thumbs[id]
+	if !ok {
+		sig = ui.NewSignal[uint64](0)
+		a.thumbs[id] = sig
+	}
+	return sig
 }
 
 // ensureThumbnail queues a preview for a visible image and returns the
@@ -118,12 +143,12 @@ func (c *thumbnailCache) pump(a *App) {
 						entry.bitmap = bitmap
 					}
 					entry.usedAt = time.Now()
+					// Only this record's cell follows the result: a preview
+					// landing is not a change to the page.
+					a.thumbSignal(req.id).Update(func(n uint64) uint64 { return n + 1 })
 				}
 				c.evict()
 				c.pump(a)
-				// The cell showing this record follows the model: a new
-				// preview is part of it, so publish the change.
-				a.bump()
 			})
 		}(req)
 	}
@@ -185,6 +210,16 @@ func loadThumbnailFile(path string) (*ui.Bitmap, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
+	}
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("读取图片尺寸：%w", err)
+	}
+	if config.Width <= 0 || config.Height <= 0 {
+		return nil, fmt.Errorf("图片尺寸无效：%d×%d", config.Width, config.Height)
+	}
+	if int64(config.Width)*int64(config.Height) > thumbMaxPixels {
+		return nil, fmt.Errorf("图片超过 %d 万像素", thumbMaxPixels/10_000)
 	}
 	return ui.DecodeBitmapScaled(data, thumbMaxSide)
 }

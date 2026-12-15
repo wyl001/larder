@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"time"
 
 	"github.com/wyl001/larder/internal/domain"
 	"github.com/wyl001/larder/internal/platform"
@@ -78,9 +79,15 @@ func main() {
 		if opened != nil {
 			// The worker hands the store over before finishing, so a quit
 			// waits for the hand-off rather than read a variable it may still
-			// be writing.
-			if store, ok := <-opened; ok && store != nil {
-				database = store
+			// be writing. The wait is bounded: a store that cannot finish
+			// opening (a slow disk, a held lock) must not keep ⌘Q hanging.
+			select {
+			case store, ok := <-opened:
+				if ok && store != nil {
+					database = store
+				}
+			case <-time.After(2 * time.Second):
+				log.Printf("等待收藏库关闭超时，继续退出")
 			}
 		}
 		if mygo.GlobalShortcut.IsRegistered(quickShortcut) {

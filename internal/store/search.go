@@ -1,7 +1,6 @@
 package store
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/wyl001/larder/internal/domain"
@@ -24,27 +23,30 @@ func (s *Session) SearchResources(query domain.Query) ([]domain.Resource, bool, 
 	args := make([]any, 0, 5)
 	conditions := make([]string, 0, 5)
 
+	// Placeholders are the bare '?', which SQLite numbers in the order they
+	// appear, so args are appended in the same order as the conditions and no
+	// counter has to be turned into a number.
 	keyword := query.Keyword
 	if keyword != "" {
 		// The stored text is already folded, so only the pattern's own
 		// characters need escaping. '!' is the escape character: it appears
 		// rarely in a name and keeps the SQL readable; escapeLike escapes it
 		// along with % and _ so a keyword containing it stays literal too.
-		conditions = append(conditions, `search_text LIKE ?`+fmt.Sprint(len(args)+1)+` ESCAPE '!'`)
+		conditions = append(conditions, `search_text LIKE ? ESCAPE '!'`)
 		args = append(args, "%"+escapeLike(keyword)+"%")
 	}
 	if query.Type != "" {
-		conditions = append(conditions, `type = ?`+fmt.Sprint(len(args)+1))
+		conditions = append(conditions, `type = ?`)
 		args = append(args, string(query.Type))
 	}
 	if query.CollectionID != "" {
 		conditions = append(conditions, `EXISTS (SELECT 1 FROM resource_collections rc
-			WHERE rc.resource_id = resources.id AND rc.collection_id = ?`+fmt.Sprint(len(args)+1)+`)`)
+			WHERE rc.resource_id = resources.id AND rc.collection_id = ?)`)
 		args = append(args, query.CollectionID)
 	}
 	if query.TagID != "" {
 		conditions = append(conditions, `EXISTS (SELECT 1 FROM resource_tags rt
-			WHERE rt.resource_id = resources.id AND rt.tag_id = ?`+fmt.Sprint(len(args)+1)+`)`)
+			WHERE rt.resource_id = resources.id AND rt.tag_id = ?)`)
 		args = append(args, query.TagID)
 	}
 	if after := query.After; after != nil {
@@ -55,15 +57,15 @@ func (s *Session) SearchResources(query domain.Query) ([]domain.Resource, bool, 
 		if after.CreatedAt == 0 || after.ID == "" {
 			return nil, false, domain.ErrInvalidQuery
 		}
-		at := fmt.Sprint(len(args) + 1)
-		id := fmt.Sprint(len(args) + 2)
-		conditions = append(conditions, `(created_at < ?`+at+` OR (created_at = ?`+at+` AND id < ?`+id+`))`)
-		args = append(args, after.CreatedAt, after.ID)
+		conditions = append(conditions, `(created_at < ? OR (created_at = ? AND id < ?))`)
+		// The timestamp appears twice in the condition, so it is bound twice:
+		// bare placeholders have no numbers to share.
+		args = append(args, after.CreatedAt, after.CreatedAt, after.ID)
 	}
 	if len(conditions) > 0 {
 		sql += " WHERE " + strings.Join(conditions, " AND ")
 	}
-	sql += ` ORDER BY created_at DESC, id DESC LIMIT ?` + fmt.Sprint(len(args)+1)
+	sql += ` ORDER BY created_at DESC, id DESC LIMIT ?`
 	args = append(args, int64(query.PageSize()+1))
 
 	rows, err := s.Query(sql, args...)
