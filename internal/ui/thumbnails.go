@@ -47,6 +47,21 @@ type thumbnailCache struct {
 	active  int
 }
 
+// thumbSignal is the revision a grid cell follows for one record's preview.
+// It is looked up while the view is built, so it is made there when missing,
+// as the navigation's open signals are; a decode writes it from a posted task.
+func (a *App) thumbSignal(id string) *ui.Signal[uint64] {
+	if a.thumbs == nil {
+		a.thumbs = map[string]*ui.Signal[uint64]{}
+	}
+	sig, ok := a.thumbs[id]
+	if !ok {
+		sig = ui.NewSignal[uint64](0)
+		a.thumbs[id] = sig
+	}
+	return sig
+}
+
 // ensureThumbnail queues a preview for a visible image and returns the
 // bitmap when it is ready. It never reads a file on the caller's thread.
 func (a *App) ensureThumbnail(item domain.Resource) *ui.Bitmap {
@@ -118,12 +133,12 @@ func (c *thumbnailCache) pump(a *App) {
 						entry.bitmap = bitmap
 					}
 					entry.usedAt = time.Now()
+					// Only this record's cell follows the result: a preview
+					// landing is not a change to the page.
+					a.thumbSignal(req.id).Update(func(n uint64) uint64 { return n + 1 })
 				}
 				c.evict()
 				c.pump(a)
-				// The cell showing this record follows the model: a new
-				// preview is part of it, so publish the change.
-				a.bump()
 			})
 		}(req)
 	}

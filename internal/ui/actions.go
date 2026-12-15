@@ -99,14 +99,14 @@ func (a *App) startSearch() {
 	a.appliedKeyword = strings.TrimSpace(a.Keyword.Peek())
 	a.Query.Keyword = a.appliedKeyword
 	a.Query.After = nil
-	a.reload()
+	a.reloadList()
 }
 
 // queryEdited reads the first page of the changed query: a selector or a
 // navigation click is a deliberate choice, so it needs no typing pause.
 func (a *App) queryEdited() {
 	a.Query.After = nil
-	a.reload()
+	a.reloadList()
 }
 
 // filterValue reads one dimension of the query.
@@ -226,19 +226,32 @@ func (a *App) loadMore() {
 		// a direct caller from asking for the same page twice.
 		return
 	}
-	a.fetch(true)
+	a.fetch(true, false)
 }
 
-// reload reads the first page of the current query and the navigation lists
-// in one task, so the list, the tree and the filters all describe the same
-// state.
-func (a *App) reload() { a.fetch(false) }
+// reload reads the first page of the current query and the navigation lists.
+// It is for the moments the navigation itself may have changed: the library
+// opened, a write task finished, a restore replaced the library, or the user
+// asked to reload. The two reads share one task so the list and the sidebar
+// are published together.
+func (a *App) reload() {
+	a.navigationNeeded = true
+	a.fetch(false, true)
+}
+
+// reloadList reads the first page of the current query without forcing the
+// navigation read. A keyword or a filter narrows the list, not the global
+// navigation counts, so a search does not pay for four count queries and the
+// collection tree; a sidebar that is still stale from an unfinished reload is
+// caught up anyway by fetch.
+func (a *App) reloadList() { a.fetch(false, false) }
 
 // fetch reads the library for the query, starting at its first page or after
-// the last one shown. Only the newest fetch publishes; an older one whose
-// result arrives late is discarded, so an old page cannot replace a newer
-// query or append rows the user no longer asked for.
-func (a *App) fetch(loadMore bool) {
+// the last one shown. withNavigation adds the navigation read, for a fetch
+// that may see a changed library. Only the newest fetch publishes; an older
+// one whose result arrives late is discarded, so an old page cannot replace a
+// newer query or append rows the user no longer asked for.
+func (a *App) fetch(loadMore, withNavigation bool) {
 	a.ensureSignals()
 	if a.Library == nil || a.Publish == nil {
 		return
@@ -269,6 +282,10 @@ func (a *App) fetch(loadMore bool) {
 	}
 	library := a.Library
 	query := a.Query
+	// The navigation is read whenever the sidebar may be stale, not only when
+	// the caller asked for a full reload: a click can cancel a reload that
+	// had not published yet, and the sidebar must still catch up.
+	navigation := withNavigation || a.navigationNeeded
 	if loadMore {
 		query.After = a.Next
 	} else {
@@ -276,9 +293,9 @@ func (a *App) fetch(loadMore bool) {
 	}
 	go func() {
 		page, err := library.Search(workCtx, query)
-		var navigation service.Navigation
-		if err == nil && !loadMore {
-			navigation, err = library.Navigation(workCtx)
+		var navigationData service.Navigation
+		if err == nil && navigation {
+			navigationData, err = library.Navigation(workCtx)
 		}
 		a.Post(func() {
 			if !a.Alive() || seq != a.seq {
@@ -314,8 +331,14 @@ func (a *App) fetch(loadMore bool) {
 				a.Items = page.Resources
 				a.shownPage = true
 				a.shownKeyword = query.Keyword
-				a.Collections, a.Tags = navigation.Collections, navigation.Tags
-				a.Counts = navigation.Counts
+				// A new page replaces the cells that followed the previous
+				// previews, so their per-record signals go with it.
+				a.thumbs = nil
+				if navigation {
+					a.Collections, a.Tags = navigationData.Collections, navigationData.Tags
+					a.Counts = navigationData.Counts
+					a.navigationNeeded = false
+				}
 			}
 			a.Next = page.Next
 			a.More = page.More

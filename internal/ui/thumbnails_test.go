@@ -118,3 +118,35 @@ func TestThumbnailInvalidatedOnRefresh(t *testing.T) {
 		t.Error("失效后仍保留缓存")
 	}
 }
+
+// TestThumbnailDecodeDoesNotRepublishThePage guards the grid's cost: a decoded
+// preview belongs to one record, so it bumps that record's own revision and
+// leaves the page's model revision alone.
+func TestThumbnailDecodeDoesNotRepublishThePage(t *testing.T) {
+	h := newHarness(t)
+	path := filepath.Join(h.dir, "单格.png")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.app.LoadThumbnail = func(string) (*ui.Bitmap, error) { return &ui.Bitmap{}, nil }
+	result, err := h.app.Library.Save(context.Background(), service.Draft{Type: domain.TypeImage, Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app.Reload()
+	waitIdle(t, h)
+	item, err := h.app.Library.Get(context.Background(), result.Resource.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before := h.app.Rev.Peek()
+	h.app.ensureThumbnail(item)
+	waitThumbnail(t, h, item.ID, thumbReady)
+	if got := h.app.Rev.Peek(); got != before {
+		t.Errorf("缩略图解码发布了整页（Rev %d → %d）", before, got)
+	}
+	if h.app.thumbSignal(item.ID).Peek() == 0 {
+		t.Error("缩略图解码没有发布该记录自己的信号")
+	}
+}

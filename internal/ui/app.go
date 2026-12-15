@@ -12,6 +12,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -99,6 +100,12 @@ type App struct {
 	// search field and the filter selectors are all inputs to it; none of
 	// them keeps a second copy that could disagree.
 	Query domain.Query
+	// navigationNeeded reports that the sidebar may describe an older
+	// library: startup, a write task, a restore or an explicit reload. A
+	// keyword or filter fetch carries the read too while it is set, so a
+	// reload canceled by a quick click does not leave the sidebar stale; a
+	// successful navigation publish clears it.
+	navigationNeeded bool
 	// The selectors bind these, and a watch copies them into Query: a select
 	// writes its signal as the user chooses, and the query follows.
 	typeFilter       *ui.Signal[string]
@@ -135,8 +142,10 @@ type App struct {
 	// startup, and all of them must read the same clock as the frames do.
 	now   func() time.Time
 	after func(time.Duration, func()) func()
-	// thumbs keeps one signal per record whose preview a grid cell follows.
-	thumbs map[string]*ui.Signal[*ui.Bitmap]
+	// thumbs keeps one revision signal per record whose preview a grid cell
+	// follows. A decoded preview bumps only its record's signal, so one image
+	// landing redraws its cell instead of republishing the whole list.
+	thumbs map[string]*ui.Signal[uint64]
 	// SearchError is why the last query failed, shown apart from the task
 	// Notice so a write result is not overwritten by a later list reload.
 	SearchError *ui.Signal[string]
@@ -295,6 +304,8 @@ func (a *App) ensureSignals() {
 	a.ShortcutError = ui.NewSignalFunc[error](nil, nil)
 	a.TrayError = ui.NewSignalFunc[error](nil, nil)
 	a.open = map[string]*ui.Signal[bool]{}
+	// The first fetch shows the sidebar, which has never been read.
+	a.navigationNeeded = true
 }
 
 // bump publishes a change to the plain model.
@@ -525,11 +536,17 @@ func (a *App) typeChoices() []filterChoice[string] {
 // choice is the identifier, not the label.
 func (a *App) collectionChoices() []filterChoice[string] {
 	flat := flattenCollections(a.Collections, nil)
+	// One index of the tree serves every path below: walking a collection's
+	// parents must not flatten the whole tree once per level.
+	byID := make(map[string]domain.Collection, len(flat))
+	for _, collection := range flat {
+		byID[collection.ID] = collection
+	}
 	base := make([]string, len(flat))
 	reserved := map[string]bool{filterAll: true}
 	counts := map[string]int{}
 	for i, collection := range flat {
-		base[i] = a.collectionPathLabel(collection)
+		base[i] = collectionPath(collection, byID)
 		counts[base[i]]++
 		reserved[base[i]] = true
 	}
@@ -562,25 +579,24 @@ func (a *App) tagChoices() []filterChoice[string] {
 	return choices
 }
 
-// collectionPathLabel writes a collection as its path in the tree, because
-// two collections may share a name under different parents.
-func (a *App) collectionPathLabel(collection domain.Collection) string {
+// collectionPath writes a collection as its path in the tree, because two
+// collections may share a name under different parents. byID is the tree
+// indexed once by collectionChoices; a missing parent and a stored cycle both
+// end the walk rather than loop, as the depth cap does.
+func collectionPath(collection domain.Collection, byID map[string]domain.Collection) string {
 	names := []string{collection.Name}
+	seen := map[string]bool{collection.ID: true}
 	parent := collection.ParentID
 	for depth := 0; parent != "" && depth < 64; depth++ {
-		var found bool
-		for _, candidate := range flattenCollections(a.Collections, nil) {
-			if candidate.ID == parent {
-				names = append([]string{candidate.Name}, names...)
-				parent = candidate.ParentID
-				found = true
-				break
-			}
-		}
-		if !found {
+		ancestor, ok := byID[parent]
+		if !ok || seen[parent] {
 			break
 		}
+		names = append(names, ancestor.Name)
+		seen[parent] = true
+		parent = ancestor.ParentID
 	}
+	slices.Reverse(names)
 	return strings.Join(names, " / ")
 }
 
