@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"encoding/binary"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"testing"
@@ -149,4 +151,33 @@ func TestThumbnailDecodeDoesNotRepublishThePage(t *testing.T) {
 	if h.app.thumbSignal(item.ID).Peek() == 0 {
 		t.Error("缩略图解码没有发布该记录自己的信号")
 	}
+}
+
+// TestThumbnailRejectsTooManyPixels guards the decode bound: a small file can
+// describe a picture whose pixels would cost far more than its bytes, so the
+// dimensions are checked before decoding.
+func TestThumbnailRejectsTooManyPixels(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "巨大.png")
+	if err := os.WriteFile(path, hugePNGHeader(20000, 20000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadThumbnailFile(path); err == nil {
+		t.Fatal("超出像素上限的图片没有被拒绝")
+	}
+}
+
+// hugePNGHeader is a PNG header declaring a picture of the given size: enough
+// for image.DecodeConfig, without the pixels a decoder would allocate.
+func hugePNGHeader(width, height uint32) []byte {
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:4], width)
+	binary.BigEndian.PutUint32(ihdr[4:8], height)
+	ihdr[8] = 8 // bit depth
+	ihdr[9] = 6 // truecolour with alpha
+	crc := crc32.ChecksumIEEE(append([]byte("IHDR"), ihdr...))
+	data := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}
+	data = binary.BigEndian.AppendUint32(data, uint32(len(ihdr)))
+	data = append(data, "IHDR"...)
+	data = append(data, ihdr...)
+	return binary.BigEndian.AppendUint32(data, crc)
 }

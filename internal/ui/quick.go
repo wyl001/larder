@@ -42,8 +42,15 @@ type Quick struct {
 	// Type is what the user is adding. A local type takes Path from the
 	// file dialog, a web type takes URL typed or pasted by the user.
 	// Choices is the collection list the picker shows, read when the
-	// window opens: a view must not query the library.
+	// window opens: a view must not query the library. It is kept between
+	// summons until the main window says the tree changed, so pressing the
+	// shortcut twice does not read it twice.
 	Choices []*service.CollectionNode
+	// choicesValid says Choices describes the tree the library had when it
+	// was read, and choicesGen counts the invalidations so a result that
+	// raced one is not marked valid.
+	choicesValid bool
+	choicesGen   int
 	// collectionBoxes holds one check box signal per collection, so the
 	// picker's boxes follow the draft.
 	collectionBoxes map[string]*ui.Signal[bool]
@@ -229,13 +236,26 @@ func (q *Quick) save() {
 	}()
 }
 
+// InvalidateChoices marks the collection list stale, so the next Open reads
+// it again. The main window calls it after a task that may have changed the
+// tree; without it, summoning the window only to paste a link would read the
+// whole tree every time.
+func (q *Quick) InvalidateChoices() {
+	q.choicesGen++
+	q.choicesValid = false
+}
+
 // loadChoices reads the collection tree off the main thread, as the main
-// window does, and publishes it for the picker.
+// window does, and publishes it for the picker. A valid list is reused.
 func (q *Quick) loadChoices() {
 	library, publish := q.Library, q.Publish
 	if library == nil || publish == nil {
 		return
 	}
+	if q.choicesValid {
+		return
+	}
+	gen := q.choicesGen
 	// Read the context on the main thread with the other fields, so the
 	// worker does not touch app state that a later change could move under
 	// it.
@@ -250,7 +270,15 @@ func (q *Quick) loadChoices() {
 				q.Message.Set("读取集合失败：" + err.Error())
 				return
 			}
+			// A change invalidated the list while this read ran: its result
+			// may predate it, so it is not marked valid and the next Open
+			// reads again rather than showing a tree the library no longer
+			// has.
+			if gen != q.choicesGen {
+				return
+			}
 			q.Choices = collections
+			q.choicesValid = true
 			q.bump()
 		})
 	}()

@@ -236,6 +236,12 @@ func (a *App) loadMore() {
 // are published together.
 func (a *App) reload() {
 	a.navigationNeeded = true
+	// The tree a task just changed is the one the quick window's picker
+	// shows; having it read it again only on the next summon keeps the two
+	// windows in step without a read per keystroke.
+	if a.Quick != nil {
+		a.Quick.InvalidateChoices()
+	}
 	a.fetch(false, true)
 }
 
@@ -284,19 +290,19 @@ func (a *App) fetch(loadMore, withNavigation bool) {
 	query := a.Query
 	// The navigation is read whenever the sidebar may be stale, not only when
 	// the caller asked for a full reload: a click can cancel a reload that
-	// had not published yet, and the sidebar must still catch up.
-	navigation := withNavigation || a.navigationNeeded
+	// had not published yet, and the sidebar must still catch up. A further
+	// page never carries it: the rows it appends do not change the sidebar,
+	// and the next first-page read would pay for it anyway.
+	navigation := !loadMore && (withNavigation || a.navigationNeeded)
 	if loadMore {
 		query.After = a.Next
 	} else {
 		query.After = nil
 	}
 	go func() {
-		page, err := library.Search(workCtx, query)
-		var navigationData service.Navigation
-		if err == nil && navigation {
-			navigationData, err = library.Navigation(workCtx)
-		}
+		// The two reads share one Access callback: the list and the sidebar
+		// describe one library moment, and a reload holds the gate once.
+		page, navigationData, err := library.SearchWithNavigation(workCtx, query, navigation)
 		a.Post(func() {
 			if !a.Alive() || seq != a.seq {
 				// A newer fetch owns the list now; this result describes an

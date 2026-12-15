@@ -1,7 +1,12 @@
 package ui
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	_ "image/gif"  // image.DecodeConfig, the formats DecodeBitmapScaled reads
+	_ "image/jpeg" // image.DecodeConfig
+	_ "image/png"  // image.DecodeConfig
 	"os"
 	"time"
 
@@ -14,7 +19,12 @@ const (
 	thumbConcurrent = 3
 	thumbLimit      = 120
 	thumbMaxSide    = 512
-	thumbMaxBytes   = 128 << 20
+	// A preview is drawn at 512 pixels a side, so a file far larger than a
+	// normal photo buys nothing and costs memory three decodes at a time. The
+	// byte bound limits what is read; the pixel bound limits what is decoded,
+	// which a small, highly compressed image can make much larger.
+	thumbMaxBytes  = 32 << 20
+	thumbMaxPixels = 32_000_000
 )
 
 type thumbnailState uint8
@@ -200,6 +210,16 @@ func loadThumbnailFile(path string) (*ui.Bitmap, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
+	}
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("读取图片尺寸：%w", err)
+	}
+	if config.Width <= 0 || config.Height <= 0 {
+		return nil, fmt.Errorf("图片尺寸无效：%d×%d", config.Width, config.Height)
+	}
+	if int64(config.Width)*int64(config.Height) > thumbMaxPixels {
+		return nil, fmt.Errorf("图片超过 %d 万像素", thumbMaxPixels/10_000)
 	}
 	return ui.DecodeBitmapScaled(data, thumbMaxSide)
 }

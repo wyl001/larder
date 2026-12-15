@@ -76,3 +76,41 @@ func TestNavigationEmptyLibraryHasZeroCounts(t *testing.T) {
 		t.Fatalf("空库导航不正确：%+v", navigation)
 	}
 }
+
+// TestSearchWithNavigationReadsBothSides guards the combined read a reload
+// uses: one call returns the page and the sidebar, and asking for no
+// navigation returns none rather than an unrelated snapshot.
+func TestSearchWithNavigationReadsBothSides(t *testing.T) {
+	ctx := context.Background()
+	lib, dir := newLibrary(t)
+	collection, err := lib.CreateCollection(ctx, "", "并入")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := lib.Save(ctx, Draft{Type: domain.TypeFile, Path: draftFile(t, dir, "合并读取.txt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lib.SetResourceCollections(ctx, saved.Resource.ID, []string{collection.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	page, navigation, err := lib.SearchWithNavigation(ctx, domain.Query{Limit: 10}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Resources) != 1 || page.Resources[0].ID != saved.Resource.ID {
+		t.Fatalf("页面不正确：%+v", page.Resources)
+	}
+	if len(navigation.Collections) != 1 || navigation.Counts.ByCollection[collection.ID] != 1 {
+		t.Fatalf("导航不正确：%+v", navigation)
+	}
+
+	_, none, err := lib.SearchWithNavigation(ctx, domain.Query{Limit: 10}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(none.Collections) != 0 || len(none.Tags) != 0 || none.Counts.Total != 0 {
+		t.Fatalf("未请求导航却返回了快照：%+v", none)
+	}
+}

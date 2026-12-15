@@ -639,3 +639,36 @@ func TestQuickOffersEveryKindInTheTypePicker(t *testing.T) {
 		}
 	}
 }
+
+// TestQuickReusesChoicesUntilInvalidated guards the tree read: summoning the
+// window twice without a library change must not read the collection tree
+// twice, and an invalidation must make the next summon read it again.
+func TestQuickReusesChoicesUntilInvalidated(t *testing.T) {
+	h := newQuickHarness(t)
+	ctx := context.Background()
+	if _, err := h.quick.Library.CreateCollection(ctx, "", "第一次"); err != nil {
+		t.Fatal(err)
+	}
+	h.quick.Open()
+	h.settle(t)
+	if got := len(flattenCollections(h.quick.Choices, nil)); got != 1 {
+		t.Fatalf("首次呼出读到 %d 个集合，预期 1", got)
+	}
+
+	// A change behind the window does not cost a read while the list is valid.
+	if _, err := h.quick.Library.CreateCollection(ctx, "", "第二次"); err != nil {
+		t.Fatal(err)
+	}
+	h.quick.Open()
+	h.settle(t)
+	if got := len(flattenCollections(h.quick.Choices, nil)); got != 1 {
+		t.Fatalf("重新呼出重读了集合列表：%d 个，预期复用旧值 1", got)
+	}
+
+	h.quick.InvalidateChoices()
+	h.quick.Open()
+	h.settle(t)
+	if got := len(flattenCollections(h.quick.Choices, nil)); got != 2 {
+		t.Fatalf("失效后读到 %d 个集合，预期 2", got)
+	}
+}
