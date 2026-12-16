@@ -22,12 +22,18 @@ import (
 // not leave the feature unreachable.
 const quickShortcut = "CmdOrCtrl+Shift+Space"
 
+// searchShortcut summons the independent search window. It is distinct from
+// the in-window search key (CmdOrCtrl+F) and from quick capture, so neither
+// feature takes the other's keyboard.
+const searchShortcut = "CmdOrCtrl+Shift+F"
+
 func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
 	app := &appui.App{}
 	quick := appui.NewQuick(nil)
+	quickSearch := appui.NewQuickSearch(nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -38,6 +44,7 @@ func main() {
 	var database *store.Store // Set on the main thread once opened delivers.
 	var window *mygo.Window
 	var quickWindow *mygo.Window
+	var searchWindow *mygo.Window
 	var tray *mygo.Tray
 	// quitting separates a real exit (tray menu, Cmd+Q, session end) from a
 	// user closing the window, which only hides it.
@@ -58,6 +65,14 @@ func main() {
 		quick.Open()
 		quickWindow.Show()
 		quickWindow.Focus()
+	}
+	showSearch := func() {
+		if searchWindow == nil || searchWindow.IsDestroyed() {
+			return
+		}
+		quickSearch.Open()
+		searchWindow.Show()
+		searchWindow.Focus()
 	}
 
 	mygo.App.OnSecondInstance(func(_ []string, _ string) {
@@ -92,6 +107,9 @@ func main() {
 		}
 		if mygo.GlobalShortcut.IsRegistered(quickShortcut) {
 			mygo.GlobalShortcut.Unregister(quickShortcut)
+		}
+		if mygo.GlobalShortcut.IsRegistered(searchShortcut) {
+			mygo.GlobalShortcut.Unregister(searchShortcut)
 		}
 		if database != nil {
 			if err := database.Close(); err != nil {
@@ -155,8 +173,16 @@ func main() {
 			}
 			return platform.ChooseSavePath(window, suggested)
 		}
+		app.ChooseImport = func(kind string) (string, error) {
+			if path, ok := stubPick(kind); ok {
+				return path, nil
+			}
+			return platform.ChooseImport(window, kind)
+		}
 		app.OpenQuick = showQuick
 		app.Quick = quick
+		app.OpenSearch = showSearch
+		app.QuickSearch = quickSearch
 
 		quick.Context = ctx
 		quick.Publish = func(fn func()) {
@@ -207,9 +233,55 @@ func main() {
 			quickWindow.Hide()
 		})
 
+		quickSearch.Context = ctx
+		quickSearch.Publish = func(fn func()) {
+			if searchWindow != nil && !searchWindow.IsDestroyed() {
+				searchWindow.Update(fn)
+			}
+		}
+		quickSearch.Live = func() bool { return searchWindow != nil && !searchWindow.IsDestroyed() }
+		quickSearch.Hide = func() {
+			if searchWindow != nil && !searchWindow.IsDestroyed() {
+				searchWindow.Hide()
+			}
+		}
+		quickSearch.OnOpened = func(id, message string) {
+			// Opening from the search window records the visit in the shared
+			// library; the main window reads again so its list, "最近访问"
+			// view and detail describe what just happened.
+			if !app.Ready || !app.Alive() {
+				return
+			}
+			app.Notice.Set(message)
+			app.SelectResource(id)
+			app.Reload()
+		}
+		searchWindow = mygo.NewWindow(mygo.WindowOptions{
+			Title:           "快速搜索",
+			Width:           640,
+			Height:          560,
+			MinWidth:        480,
+			MinHeight:       360,
+			Hidden:          true,
+			AlwaysOnTop:     true,
+			StateKey:        "search",
+			DisableMinimize: true,
+			Content:         ui.View(quickSearch.View),
+		})
+		searchWindow.OnClose(func(e *mygo.CloseEvent) {
+			if quitting {
+				return
+			}
+			// The keyword stays, so the shortcut brings the window back as
+			// the user left it.
+			e.PreventDefault()
+			searchWindow.Hide()
+		})
+
 		menu := mygo.NewMenu([]*mygo.MenuItem{
 			{Label: "打开 Larder", Click: func(*mygo.MenuItem, *mygo.Window) { showMain() }},
 			{Label: "快速收藏", Click: func(*mygo.MenuItem, *mygo.Window) { showQuick() }},
+			{Label: "快速搜索", Click: func(*mygo.MenuItem, *mygo.Window) { showSearch() }},
 			mygo.Separator(),
 			{Role: mygo.RoleQuit},
 		})
@@ -229,6 +301,10 @@ func main() {
 		if err := mygo.GlobalShortcut.Register(quickShortcut, showQuick); err != nil {
 			log.Printf("注册快捷键失败：%v", err)
 			app.ShortcutError.Set(err)
+		}
+		if err := mygo.GlobalShortcut.Register(searchShortcut, showSearch); err != nil {
+			log.Printf("注册搜索快捷键失败：%v", err)
+			app.SearchShortcutError.Set(err)
 		}
 		opened = make(chan *store.Store, 1)
 		go func() {
@@ -267,6 +343,7 @@ func main() {
 				if app.Ready {
 					app.Library = library
 					quick.Library = library
+					quickSearch.Library = library
 					app.LoadUIPreferences(prefsPath)
 					app.Query = appui.DefaultQuery()
 					if recovery != "" {

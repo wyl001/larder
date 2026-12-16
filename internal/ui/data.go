@@ -105,6 +105,31 @@ func (a *App) addLocal(kind domain.Type) {
 	}})
 }
 
+// dropLocal saves paths dropped from the system as local references. The
+// paths are classified as file or folder without being opened or changed, and
+// the notice says how many were added and names the first that failed.
+func (a *App) dropLocal(paths []string) {
+	library := a.Library
+	if library == nil || len(paths) == 0 {
+		return
+	}
+	a.start(Task{Label: "拖入收藏", Run: func(ctx context.Context) error {
+		results, failures := library.SaveDropped(ctx, paths)
+		a.Post(func() {
+			if !a.Alive() {
+				return
+			}
+			// The task's generic completion would only say "完成"; the drop
+			// result names how many were saved and what failed.
+			a.dropped = service.DropSummary(results, failures)
+			if len(results) > 0 {
+				a.selectResource(results[0].Resource.ID)
+			}
+		})
+		return nil
+	}})
+}
+
 // dataDialog is the data management panel: backup, restore, and the two export
 // formats. Restoring replaces the library, so it asks in an alert before it
 // starts; a backup or an export only writes a file the user chose.
@@ -132,7 +157,19 @@ func (a *App) dataDialog() {
 				a.exportLibrary(service.ExportCSVSuffix)
 			})
 		})
-		ui.Text("恢复会替换整个收藏库，现有收藏不会保留；JSON 与 CSV 只导出，不提供导入。").Style(dialogBodyStyle)
+		ui.Text("导入会合并到当前收藏库：同一引用复用已有记录，不会覆盖它的名称与备注。").Style(dialogBodyStyle)
+		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+			ui.Button("导入 JSON…").Disabled(a.Busy).OnClick(func() {
+				a.importLibrary(service.ImportJSON)
+			})
+			ui.Button("导入 CSV…").Disabled(a.Busy).OnClick(func() {
+				a.importLibrary(service.ImportCSV)
+			})
+			ui.Button("导入书签 HTML…").Disabled(a.Busy).OnClick(func() {
+				a.importLibrary(service.ImportHTML)
+			})
+		})
+		ui.Text("JSON 保留集合、标签及归属；CSV 只含资源，缺少的集合与标签归属会在导入结果中说明；书签 HTML 会保留标题、地址与文件夹层次。").Style(dialogBodyStyle)
 		ui.Row().Style(dialogRowStyle).Children(func() {
 			ui.Button("关闭").OnClick(func() {
 				a.ManagingData.Set(false)
@@ -237,7 +274,7 @@ func (a *App) resetToEmptyQuery() {
 	a.syncFilters()
 	a.EditTarget = ""
 	a.Thumbs.reset()
-	a.thumbs = nil
+	a.Icons = pageIcons{}
 	a.Items = nil
 	a.Next, a.More = nil, false
 	a.open = nil
@@ -315,6 +352,46 @@ func (a *App) exportLibrary(suffix string) {
 		a.Maintaining.Set("")
 		if taskErr != nil {
 			a.DataMessage.Set("导出失败：" + taskErr.Error())
+			a.ManagingData.Set(true)
+		}
+	}})
+}
+
+// importLibrary asks for a file of the chosen format and merges it into the
+// library in the background. The result stays in the data dialog, which is
+// what the user is looking at: it says what was created, reused or could not
+// be carried by the format.
+func (a *App) importLibrary(kind string) {
+	choose, library := a.ChooseImport, a.Library
+	if choose == nil || library == nil {
+		a.DataMessage.Set("当前环境不能选择导入文件")
+		return
+	}
+	var target string
+	var taskErr error
+	var result service.ImportResult
+	a.Maintaining.Set("正在导入收藏")
+	a.start(Task{Label: "导入收藏", Run: func(ctx context.Context) error {
+		path, err := choose(kind)
+		if err != nil {
+			taskErr = err
+			return err
+		}
+		target = path
+		if path == "" {
+			return nil
+		}
+		result, taskErr = library.ImportFiles(ctx, kind, path)
+		return taskErr
+	}, After: func() {
+		if target != "" {
+			a.DataMessage.Set(result.Message())
+			a.ManagingData.Set(true)
+		}
+	}, Finally: func() {
+		a.Maintaining.Set("")
+		if taskErr != nil {
+			a.DataMessage.Set("导入失败：" + taskErr.Error())
 			a.ManagingData.Set(true)
 		}
 	}})

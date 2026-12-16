@@ -12,7 +12,7 @@ import (
 
 const (
 	applicationID = 0x52485542 // RHUB
-	schemaVersion = 1
+	schemaVersion = 2
 )
 
 var (
@@ -55,15 +55,33 @@ func migrate(ctx context.Context, db *sqlite.DB) error {
 		}
 	}
 	for next := int(version) + 1; next <= schemaVersion; next++ {
-		text, err := migrations.ReadFile(fmt.Sprintf("migrations/%03d_initial.sql", next))
+		text, err := migrationScript(next)
 		if err != nil {
 			return err
 		}
-		if err := applyMigration(ctx, db, next, string(text)); err != nil {
+		if err := applyMigration(ctx, db, next, text); err != nil {
 			return fmt.Errorf("迁移到版本 %d：%w", next, err)
 		}
 	}
 	return nil
+}
+
+// migrationScript reads the script of one version. The version is the numeric
+// prefix of its file name, so 001_initial.sql and 002_trash.sql are found
+// without a table that would have to be kept in step with the directory.
+func migrationScript(version int) (string, error) {
+	entries, err := migrations.ReadDir("migrations")
+	if err != nil {
+		return "", err
+	}
+	prefix := fmt.Sprintf("%03d_", version)
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasPrefix(entry.Name(), prefix) {
+			data, err := migrations.ReadFile("migrations/" + entry.Name())
+			return string(data), err
+		}
+	}
+	return "", fmt.Errorf("找不到版本 %d 的迁移脚本", version)
 }
 
 func applyMigration(ctx context.Context, db *sqlite.DB, version int, script string) error {

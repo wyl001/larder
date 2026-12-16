@@ -59,6 +59,7 @@ func (a *App) sidebar() {
 func (a *App) navTree() {
 	ui.Column().Style(s.Gap(1)).Children(func() {
 		a.navAllRow()
+		a.navScopeRows()
 		ui.Show(a.bound(func() bool { return a.activeKey() == filterResultKey }), func() {
 			a.navFilterResultRow()
 		})
@@ -66,6 +67,39 @@ func (a *App) navTree() {
 		a.navSection("集合", groupCollections, a.collectionSection)
 		a.navSection("标签", groupTags, a.tagSection)
 	})
+}
+
+// navScopeRows are the common views: recent visits, recent saves, missing
+// files and the recycle bin. They are presets like the type rows: choosing one
+// narrows the same query, so the keyword and the filter popover keep working
+// on top of it.
+func (a *App) navScopeRows() {
+	for _, row := range []struct {
+		scope domain.Scope
+		label string
+		icon  string
+		count func() int
+	}{
+		{domain.ScopeRecentOpened, "最近访问", "zap", func() int { return a.Counts.RecentOpened }},
+		{domain.ScopeRecentAdded, "最近收藏", "plus", func() int { return a.Counts.RecentAdded }},
+		{domain.ScopeMissing, "失效文件", "alert-triangle", func() int { return a.Counts.Missing }},
+		{domain.ScopeTrash, "回收站", "trash-2", func() int { return a.Counts.Trash }},
+	} {
+		row := row
+		selected := a.bound(func() bool { return a.activeKey() == "scope:"+string(row.scope) })
+		ui.Row().Style(dynamicAttr(func() s.Attr {
+			return s.Of(navItemRowStyle, s.PaddingStart(24), s.When(selected, s.Background(palette.AccentSoft)))
+		})).Children(func() {
+			ui.Icon(icon(row.icon)).Style(s.Width(15), s.Height(15), s.TextColor(func() s.Color {
+				if selected() {
+					return s.Palette.Accent
+				}
+				return s.Palette.TextMuted
+			}))
+			ui.Text(row.label).Style(navLabelStyle, navSelectedText(selected), navSelectedWeight(selected))
+			a.navCount(a.bound(row.count), selected, false)
+		}).OnClick(func() { a.chooseScope(row.scope) })
+	}
 }
 
 // navSection draws one collapsible group: its header, and its rows while the
@@ -281,8 +315,22 @@ func (a *App) sidebarFooter() {
 		ui.Show(func() bool { return a.ShortcutError.Get() != nil }, func() {
 			a.warningRow("全局快捷键已被占用，请用「快速收藏」按钮")
 		})
+		ui.Show(func() bool { return a.SearchShortcutError.Get() != nil }, func() {
+			a.warningRow("搜索快捷键已被占用，请用「快速搜索」按钮")
+		})
 		ui.Show(func() bool { return a.TrayError.Get() != nil }, func() {
 			a.warningRow("托盘图标不可用，可用快捷键或再次启动恢复窗口")
+		})
+		search := ui.Button("").Label("快速搜索").Style(s.Width(s.Fill), s.Padding(7, 9), s.Radius(9), s.Gap(8))
+		search.Children(func() {
+			ui.Icon(icon("search")).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.TextMuted))
+			ui.Text("快速搜索").Style(s.Grow(1), s.FontSize(12), s.FontWeight(s.Semibold), s.NoWrap(true))
+			ui.Text(searchShortcutHint()).Style(s.FontSize(10), s.TextColor(palette.TextFaint))
+		})
+		search.OnClick(func() {
+			if a.OpenSearch != nil && a.QuickSearch != nil {
+				a.OpenSearch()
+			}
 		})
 		quick := ui.Button("").Label("快速收藏").Style(s.Width(s.Fill), s.Padding(7, 9), s.Radius(9), s.Gap(8))
 		quick.Children(func() {

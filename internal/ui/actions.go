@@ -3,6 +3,8 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,9 +56,13 @@ func (a *App) start(task Task) bool {
 			a.busyAdd(-1)
 			saved := a.saved
 			a.saved = nil
+			dropped := a.dropped
+			a.dropped = ""
 			switch {
 			case err != nil:
 				a.Notice.Set(task.Label + "失败：" + err.Error())
+			case dropped != "":
+				a.Notice.Set(dropped)
 			case saved != nil && !saved.Created:
 				a.Notice.Set(task.Label + "完成 · 已收藏（复用原记录）：" + saved.Resource.Name)
 				a.selectResource(saved.Resource.ID)
@@ -150,30 +156,69 @@ func (a *App) syncFilter(sig *ui.Signal[string], v string) {
 }
 
 // chooseType, chooseCollection and chooseTag are the navigation presets: each
-// narrows the query to one dimension, clears the other filters and keeps the
-// keyword the user typed.
+// narrows the query to one dimension, clears the other navigation choices and
+// keeps the keyword the user typed. Filters chosen in the popover can still be
+// combined with the resulting view.
 func (a *App) chooseType(t domain.Type) {
-	a.Query.Type, a.Query.CollectionID, a.Query.TagID = t, "", ""
+	a.Query.Type, a.Query.CollectionID, a.Query.TagID, a.Query.Scope = t, "", "", ""
 	a.syncFilters()
 	a.queryEdited()
 }
 
 func (a *App) chooseCollection(collection domain.Collection) {
-	a.Query.Type, a.Query.TagID = "", ""
+	a.Query.Type, a.Query.TagID, a.Query.Scope = "", "", ""
 	a.Query.CollectionID = collection.ID
 	a.syncFilters()
 	a.queryEdited()
 }
 
 func (a *App) chooseTag(tag domain.Tag) {
-	a.Query.Type, a.Query.CollectionID = "", ""
+	a.Query.Type, a.Query.CollectionID, a.Query.Scope = "", "", ""
 	a.Query.TagID = tag.ID
 	a.syncFilters()
 	a.queryEdited()
 }
 
-// chooseNothing clears every filter and the keyword, back to the whole
-// library.
+// chooseScope is the common-view preset. It replaces the type, collection and
+// tag navigation choices, and the two dated views also choose the order that
+// makes their name true: recent visits by last access, recent saves by the
+// saved time.
+func (a *App) chooseScope(scope domain.Scope) {
+	a.Query.Scope = scope
+	a.Query.Type, a.Query.CollectionID, a.Query.TagID = "", "", ""
+	switch scope {
+	case domain.ScopeRecentOpened:
+		a.Query.Sort = domain.SortOpened
+	case domain.ScopeRecentAdded:
+		a.Query.Sort = domain.SortAdded
+	}
+	a.syncFilters()
+	a.queryEdited()
+}
+
+// chooseSort sets the list order and reads the first page again.
+func (a *App) chooseSort(sort domain.Sort) {
+	if a.Query.Sort == sort {
+		return
+	}
+	a.Query.Sort = sort
+	a.queryEdited()
+}
+
+// sortLabel names the current order in the toolbar.
+func (a *App) sortLabel() string {
+	switch a.Query.Sort {
+	case domain.SortOpened:
+		return "最近访问"
+	case domain.SortName:
+		return "名称"
+	default:
+		return "添加时间"
+	}
+}
+
+// chooseNothing clears every filter, the scope and the keyword, back to the
+// whole library in its natural order.
 func (a *App) chooseNothing() {
 	a.Query = domain.Query{}
 	a.Keyword.Set("")
@@ -358,6 +403,24 @@ func (a *App) fetch(loadMore, withNavigation bool) {
 func (a *App) hasMore() bool { return a.More && a.Next != nil }
 
 func (a *App) keepChosen() {
+	// A batch selection can hold records a new page no longer shows; keeping
+	// only what is visible means a batch action never changes an invisible
+	// record by surprise.
+	if a.Selected != nil {
+		visible := make(map[string]bool, len(a.Items))
+		for _, item := range a.Items {
+			visible[item.ID] = true
+		}
+		var kept []string
+		for _, id := range a.Selected.PeekKeys() {
+			if visible[id] {
+				kept = append(kept, id)
+			}
+		}
+		if len(kept) != a.Selected.PeekLen() {
+			a.Selected.Replace(kept...)
+		}
+	}
 	chosen := a.Chosen.Peek()
 	for _, item := range a.Items {
 		if item.ID == chosen {
@@ -366,16 +429,81 @@ func (a *App) keepChosen() {
 	}
 	// The chosen record is no longer in the page: clear the selection rather
 	// than let the detail show a record the list does not.
+	if a.Selected != nil && a.Selected.PeekLen() > 0 {
+		a.Chosen.Set(a.Selected.PeekKeys()[0])
+		return
+	}
 	a.Chosen.Set("")
 	a.Detail, a.DetailCollections, a.DetailTags = nil, nil, nil
 	a.detailFor = ""
 }
 
 // selectResource chooses a record. The list, the grid, a right-click and the
-// app's own actions all write the one signal, and the watch that follows it
-// reads the detail, so nothing can disagree about what is selected.
+// app's own actions all go through it, so the single selection, the batch
+// selection and the inspector cannot disagree about what is selected.
 func (a *App) selectResource(id string) {
+	a.ensureSignals()
 	a.Chosen.Set(id)
+	if a.Selected == nil {
+		return
+	}
+	if id == "" {
+		a.Selected.Clear()
+		return
+	}
+	a.Selected.Replace(id)
+}
+
+// selectForMenu chooses the record a context menu acts on, unless it is one
+// of several chosen rows: then the menu speaks for the whole selection.
+func (a *App) selectForMenu(id string) {
+	if a.Selected != nil && a.Selected.PeekHas(id) && a.Selected.PeekLen() > 1 {
+		return
+	}
+	a.selectResource(id)
+}
+
+// selectedIDs is a snapshot of the batch selection, in a stable order for the
+// task that acts on it.
+func (a *App) selectedIDs() []string {
+	a.ensureSignals()
+	return a.Selected.PeekKeys()
+}
+
+func (a *App) selectedCount() int {
+	if a.Selected == nil {
+		return 0
+	}
+	return a.Selected.PeekLen()
+}
+
+// followSelection keeps the inspector on a record the batch selection still
+// holds, and follows the selection when it is emptied.
+func (a *App) followSelection() {
+	ui.WatchFunc(
+		func() string {
+			keys := a.Selected.Keys()
+			slices.Sort(keys)
+			return strings.Join(keys, "\x00")
+		},
+		func(joined, prev string) {
+			if joined == prev {
+				return
+			}
+			chosen := a.Chosen.Peek()
+			if chosen != "" && a.Selected.PeekHas(chosen) {
+				return
+			}
+			keys := a.Selected.PeekKeys()
+			if len(keys) == 0 {
+				a.Chosen.Set("")
+				return
+			}
+			slices.Sort(keys)
+			a.Chosen.Set(keys[0])
+		},
+		func(joined, prev string) bool { return joined == prev },
+	)
 }
 
 // followChosen reads the detail of the record the choice moved to, wherever
@@ -459,7 +587,7 @@ func (a *App) saveURL() {
 	}
 	library := a.Library
 	if a.start(Task{Label: "保存" + kind.String(), Run: func(ctx context.Context) error {
-		result, err := library.Save(ctx, service.Draft{Type: kind, URL: raw})
+		result, err := library.SaveWebsite(ctx, service.Draft{Type: kind, URL: raw})
 		if err != nil {
 			return err
 		}
@@ -502,11 +630,82 @@ func (a *App) removeResource(id string) {
 		return
 	}
 	library := a.Library
-	a.start(Task{Label: "删除收藏", Run: func(ctx context.Context) error {
+	a.start(Task{Label: "移入回收站", Run: func(ctx context.Context) error {
 		return library.Delete(ctx, id)
 	}, After: func() {
 		a.Thumbs.invalidate(id)
 	}})
+}
+
+// restoreResource takes a record out of the recycle bin.
+func (a *App) restoreResource(id string) {
+	if id == "" {
+		return
+	}
+	library := a.Library
+	a.start(Task{Label: "恢复收藏", Run: func(ctx context.Context) error {
+		return library.RestoreDeleted(ctx, id)
+	}})
+}
+
+// confirmPurge asks before one record leaves the library for good. The dialog
+// is the explicit confirmation the permanent delete requires; Escape and
+// Cancel both leave the record where it is.
+func (a *App) confirmPurge(id, name string) {
+	if id == "" {
+		return
+	}
+	a.PurgeTarget, a.PurgeName = id, name
+	a.Purging.Set(true)
+}
+
+// purge permanently removes the record named by confirmPurge.
+func (a *App) purge() {
+	id, library := a.PurgeTarget, a.Library
+	if id == "" || library == nil {
+		return
+	}
+	if a.start(Task{Label: "永久删除", Run: func(ctx context.Context) error {
+		return library.Purge(ctx, id)
+	}, After: func() {
+		a.Thumbs.invalidate(id)
+		if a.Chosen.Peek() == id {
+			a.selectResource("")
+		}
+	}}) {
+		a.Purging.Set(false)
+		a.PurgeTarget, a.PurgeName = "", ""
+	}
+}
+
+// askEmptyTrash asks before every record in the recycle bin is removed.
+func (a *App) askEmptyTrash() { a.EmptyingTrash.Set(true) }
+
+// emptyTrash permanently removes every record in the recycle bin.
+func (a *App) emptyTrash() {
+	library := a.Library
+	var removed int
+	if library == nil {
+		return
+	}
+	if a.start(Task{Label: "清空回收站", Run: func(ctx context.Context) error {
+		var err error
+		removed, err = library.EmptyTrash(ctx)
+		return err
+	}, After: func() {
+		// Every trashed record is gone, so any preview of one is stale.
+		a.Thumbs.reset()
+		a.thumbs = nil
+		a.Icons = pageIcons{}
+		a.selectResource("")
+		if removed > 0 {
+			a.Notice.Set("已永久删除 " + fmt.Sprint(removed) + " 条收藏")
+		} else {
+			a.Notice.Set("回收站已经是空的")
+		}
+	}}) {
+		a.EmptyingTrash.Set(false)
+	}
 }
 
 func (a *App) openChosen() {
@@ -638,4 +837,117 @@ func (a *App) deleteTag(id string) {
 			a.Notice.Set("该标签已不存在，界面已刷新")
 		}
 	}})
+}
+
+// batchRemove moves every selected record to the recycle bin. It never
+// touches the files they refer to.
+func (a *App) batchRemove() {
+	ids := a.selectedIDs()
+	if len(ids) == 0 {
+		return
+	}
+	library := a.Library
+	var result service.BatchResult
+	if a.start(Task{Label: "批量移入回收站", Run: func(ctx context.Context) error {
+		result = library.DeleteMany(ctx, ids)
+		return nil
+	}, After: func() {
+		a.Notice.Set(result.Summary("批量移入回收站"))
+		a.selectResource("")
+	}}) {
+		// The task owns the selection from here; clearing it now would hide
+		// which records the result describes.
+	}
+}
+
+// batchRefresh checks every selected record and reports how many could be
+// checked.
+func (a *App) batchRefresh() {
+	ids := a.selectedIDs()
+	if len(ids) == 0 {
+		return
+	}
+	library := a.Library
+	var result service.BatchResult
+	a.start(Task{Label: "批量刷新状态", Run: func(ctx context.Context) error {
+		result = library.RefreshMany(ctx, ids)
+		return nil
+	}, After: func() {
+		a.Notice.Set(result.Summary("批量刷新状态"))
+	}})
+}
+
+// openBatchTags starts the tag picker for the whole selection.
+func (a *App) openBatchTags() {
+	a.TagDraft.Set(nil)
+	a.TagQuery.Set("")
+	a.BatchAssigningTags.Set(true)
+}
+
+// saveBatchTags adds the chosen names to every selected record.
+func (a *App) saveBatchTags() {
+	ids := a.selectedIDs()
+	if len(ids) == 0 {
+		a.BatchAssigningTags.Set(false)
+		return
+	}
+	names := slices.Clone(a.TagDraft.Peek())
+	if pending := strings.TrimSpace(a.TagQuery.Peek()); pending != "" {
+		names = append(names, pending)
+	}
+	library := a.Library
+	var result service.BatchResult
+	if a.start(Task{Label: "批量分配标签", Run: func(ctx context.Context) error {
+		result = library.AddTagsToMany(ctx, ids, names)
+		return nil
+	}, After: func() {
+		a.Notice.Set(result.Summary("批量分配标签"))
+	}}) {
+		a.BatchAssigningTags.Set(false)
+		a.TagDraft.Set(nil)
+		a.TagQuery.Set("")
+	}
+}
+
+// openBatchCollections starts the collection picker for the whole selection.
+func (a *App) openBatchCollections() {
+	a.BatchCollectionDraft.Set(nil)
+	a.BatchAssigningCollections.Set(true)
+}
+
+// toggleBatchCollection adds or removes one collection in the batch draft.
+func (a *App) toggleBatchCollection(id string) {
+	draft := slices.Clone(a.BatchCollectionDraft.Peek())
+	if at := slices.Index(draft, id); at >= 0 {
+		draft = slices.Delete(draft, at, at+1)
+	} else {
+		draft = append(draft, id)
+	}
+	a.BatchCollectionDraft.Set(draft)
+}
+
+func (a *App) inBatchCollection(id string) bool {
+	return slices.Contains(a.BatchCollectionDraft.Peek(), id)
+}
+
+// saveBatchCollections adds the chosen collections to every selected record,
+// keeping the collections each one already had.
+func (a *App) saveBatchCollections() {
+	ids := a.selectedIDs()
+	collections := slices.Clone(a.BatchCollectionDraft.Peek())
+	if len(ids) == 0 {
+		a.BatchAssigningCollections.Set(false)
+		return
+	}
+	library := a.Library
+	var result service.BatchResult
+	if a.start(Task{Label: "批量分配集合", Run: func(ctx context.Context) error {
+		result = library.AddCollectionsToMany(ctx, ids, collections)
+		return nil
+	}, After: func() {
+		a.Notice.Set(result.Summary("批量分配集合"))
+	}}) {
+		a.BatchAssigningCollections.Set(false)
+		a.BatchCollectionDraft.Set(nil)
+	}
 }

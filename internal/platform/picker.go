@@ -62,3 +62,31 @@ func ChooseBackup(parent *mygo.Window) (string, error) {
 	}
 	return paths[0], nil
 }
+
+// ChooseImport opens the picker for one import format. The filter narrows the
+// dialog to the format the user chose; the content is validated after reading,
+// so a file with the wrong contents is refused rather than guessed at.
+func ChooseImport(parent *mygo.Window, kind string) (string, error) {
+	var filters []mygo.FileFilter
+	name := "导入文件"
+	switch kind {
+	case "json":
+		name = "Larder JSON 导出"
+		filters = []mygo.FileFilter{{Name: name, Extensions: []string{"json"}}}
+	case "csv":
+		name = "Larder CSV 导出"
+		filters = []mygo.FileFilter{{Name: name, Extensions: []string{"csv"}}}
+	case "html":
+		name = "浏览器书签"
+		filters = []mygo.FileFilter{{Name: name, Extensions: []string{"html", "htm"}}}
+	}
+	filters = append(filters, mygo.FileFilter{Name: "所有文件", Extensions: []string{"*"}})
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: parent, Filters: filters})
+	if err != nil {
+		return "", fmt.Errorf("选择%s：%w", name, err)
+	}
+	if len(paths) == 0 {
+		return "", nil
+	}
+	return paths[0], nil
+}

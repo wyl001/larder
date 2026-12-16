@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"time"
 
 	"github.com/wyl001/larder/internal/domain"
 	"github.com/wyl001/larder/internal/store"
@@ -11,6 +12,10 @@ import (
 // A missing map key means zero, so an empty library needs no special shape.
 type Counts struct {
 	Total        int
+	Trash        int
+	Missing      int
+	RecentOpened int
+	RecentAdded  int
 	ByType       map[domain.Type]int
 	ByCollection map[string]int
 	ByTag        map[string]int
@@ -31,7 +36,7 @@ func (l *Library) Navigation(ctx context.Context) (Navigation, error) {
 	var navigation Navigation
 	err := l.database.Access(ctx, func(session *store.Session) error {
 		var err error
-		navigation, err = navigationOf(session)
+		navigation, err = navigationOf(session, l.now())
 		return err
 	})
 	return navigation, err
@@ -40,7 +45,7 @@ func (l *Library) Navigation(ctx context.Context) (Navigation, error) {
 // navigationOf reads the snapshot through session. It is separate so a search
 // that also needs the sidebar can read both in one Access callback, and the
 // two halves describe the same library moment.
-func navigationOf(session *store.Session) (Navigation, error) {
+func navigationOf(session *store.Session, now time.Time) (Navigation, error) {
 	var navigation Navigation
 	flat, err := session.ListCollections()
 	if err != nil {
@@ -50,7 +55,7 @@ func navigationOf(session *store.Session) (Navigation, error) {
 	if err != nil {
 		return Navigation{}, err
 	}
-	counts, err := session.NavigationCounts()
+	counts, err := session.NavigationCounts(now)
 	if err != nil {
 		return Navigation{}, err
 	}
@@ -58,6 +63,10 @@ func navigationOf(session *store.Session) (Navigation, error) {
 	navigation.Tags = tags
 	navigation.Counts = Counts{
 		Total:        counts.Total,
+		Trash:        counts.Trash,
+		Missing:      counts.Missing,
+		RecentOpened: counts.RecentOpened,
+		RecentAdded:  counts.RecentAdded,
 		ByType:       make(map[domain.Type]int, len(counts.ByType)),
 		ByCollection: counts.ByCollection,
 		ByTag:        counts.ByTag,

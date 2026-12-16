@@ -57,10 +57,12 @@ func (s *Store) SnapshotOf(ctx context.Context) (Snapshot, error) {
 	return snapshot, err
 }
 
-// allResources reads every resource, newest first. The readable path is left
-// to the service, which owns the URI conversion.
+// allResources reads every active resource, newest first. The recycle bin is
+// not part of an export: its records are already deleted, and exporting them
+// would make a later import bring them back as ordinary records. The readable
+// path is left to the service, which owns the URI conversion.
 func (s *Session) allResources() ([]domain.Resource, error) {
-	rows, err := s.Query(resourceColumns + ` ORDER BY created_at DESC, id DESC`)
+	rows, err := s.Query(resourceColumns + ` WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
 	}

@@ -3,13 +3,21 @@ package store
 import (
 	"errors"
 	"fmt"
+	"time"
+
+	"github.com/wyl001/larder/internal/domain"
 )
 
 // NavigationCounts is the read-only snapshot the sidebar uses to show how
 // many resources each scope holds. Counts are global: they do not depend on
-// the keyword or filters the list currently applies.
+// the keyword or filters the list currently applies. Records in the recycle
+// bin are counted only by Trash; every other count describes active records.
 type NavigationCounts struct {
 	Total        int
+	Trash        int
+	Missing      int
+	RecentOpened int
+	RecentAdded  int
 	ByType       map[string]int
 	ByCollection map[string]int
 	ByTag        map[string]int
@@ -17,24 +25,39 @@ type NavigationCounts struct {
 
 // NavigationCounts reads the totals in one place. Each map holds only the
 // identifiers that have members; a caller treats a missing key as zero.
-func (s *Session) NavigationCounts() (NavigationCounts, error) {
+func (s *Session) NavigationCounts(now time.Time) (NavigationCounts, error) {
 	counts := NavigationCounts{
 		ByType:       map[string]int{},
 		ByCollection: map[string]int{},
 		ByTag:        map[string]int{},
 	}
-	if err := s.countInto(`SELECT count(*) FROM resources`, nil, func(v int) {
-		counts.Total = v
-	}); err != nil {
+	for _, part := range []struct {
+		query string
+		args  []any
+		set   func(int)
+	}{
+		{`SELECT count(*) FROM resources WHERE deleted_at IS NULL`, nil, func(v int) { counts.Total = v }},
+		{`SELECT count(*) FROM resources WHERE deleted_at IS NOT NULL`, nil, func(v int) { counts.Trash = v }},
+		{`SELECT count(*) FROM resources WHERE deleted_at IS NULL AND status = 'MISSING'`, nil, func(v int) { counts.Missing = v }},
+		{`SELECT count(*) FROM resources WHERE deleted_at IS NULL AND last_opened_at IS NOT NULL`, nil, func(v int) { counts.RecentOpened = v }},
+		{`SELECT count(*) FROM resources WHERE deleted_at IS NULL AND created_at >= ?1`,
+			[]any{now.UTC().Add(-domain.RecentWindow).UnixMilli()}, func(v int) { counts.RecentAdded = v }},
+	} {
+		if err := s.countInto(part.query, part.args, part.set); err != nil {
+			return NavigationCounts{}, err
+		}
+	}
+	if err := s.countByKey(`SELECT type, count(*) FROM resources WHERE deleted_at IS NULL GROUP BY type`, counts.ByType); err != nil {
 		return NavigationCounts{}, err
 	}
-	if err := s.countByKey(`SELECT type, count(*) FROM resources GROUP BY type`, counts.ByType); err != nil {
+	if err := s.countByKey(`SELECT rc.collection_id, count(*) FROM resource_collections rc
+		JOIN resources r ON r.id = rc.resource_id
+		WHERE r.deleted_at IS NULL GROUP BY rc.collection_id`, counts.ByCollection); err != nil {
 		return NavigationCounts{}, err
 	}
-	if err := s.countByKey(`SELECT collection_id, count(*) FROM resource_collections GROUP BY collection_id`, counts.ByCollection); err != nil {
-		return NavigationCounts{}, err
-	}
-	if err := s.countByKey(`SELECT tag_id, count(*) FROM resource_tags GROUP BY tag_id`, counts.ByTag); err != nil {
+	if err := s.countByKey(`SELECT rt.tag_id, count(*) FROM resource_tags rt
+		JOIN resources r ON r.id = rt.resource_id
+		WHERE r.deleted_at IS NULL GROUP BY rt.tag_id`, counts.ByTag); err != nil {
 		return NavigationCounts{}, err
 	}
 	return counts, nil

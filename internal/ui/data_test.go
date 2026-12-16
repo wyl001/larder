@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -248,4 +249,91 @@ func (h *harness) chooseSave(t *testing.T, target string) {
 func (h *harness) chooseBackup(t *testing.T, path string) {
 	t.Helper()
 	h.app.ChooseBackup = func() (string, error) { return path, nil }
+}
+
+// TestDataDialogImportsExportsAndBookmarks covers the import entry points:
+// both of the app's own formats come back, a browser bookmark file keeps its
+// folder, and the result stays visible in the dialog.
+func TestDataDialogImportsExportsAndBookmarks(t *testing.T) {
+	ctx := context.Background()
+	source := newHarness(t)
+	result, err := source.app.Library.Save(ctx, service.Draft{
+		Type: domain.TypeURL, URL: "https://example.com/往返", Name: "往返", Note: "备注",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.app.Library.SetResourceTags(ctx, result.Resource.ID, []string{"导入"}); err != nil {
+		t.Fatal(err)
+	}
+	export := filepath.Join(source.dir, "导出.json")
+	if err := source.app.Library.ExportJSON(ctx, export); err != nil {
+		t.Fatal(err)
+	}
+	csvExport := filepath.Join(source.dir, "导出.csv")
+	if err := source.app.Library.ExportCSV(ctx, csvExport); err != nil {
+		t.Fatal(err)
+	}
+
+	h := newHarness(t)
+	h.chooseMenu(t, "更多操作", "数据管理…")
+	h.chooseImport(t, func(kind string) string {
+		if kind == service.ImportCSV {
+			return csvExport
+		}
+		return export
+	})
+	h.clickFrame(t, "导入 JSON…")
+	if !strings.Contains(h.app.DataMessage.Peek(), "已导入") || len(h.app.Items) != 1 {
+		t.Fatalf("JSON 导入结果：%q，列表 %v", h.app.DataMessage.Peek(), namesOf(h.app.Items))
+	}
+	if h.app.Items[0].Name != "往返" || h.app.Items[0].Note != "备注" {
+		t.Errorf("JSON 导入丢了名称或备注：%+v", h.app.Items[0])
+	}
+	h.clickFrame(t, "导入 CSV…")
+	if !strings.Contains(h.app.DataMessage.Peek(), "CSV") {
+		t.Errorf("CSV 导入没有说明格式限制：%q", h.app.DataMessage.Peek())
+	}
+	if len(h.app.Items) != 1 {
+		t.Errorf("CSV 重复导入产生了重复记录：%v", namesOf(h.app.Items))
+	}
+
+	bookmarks := `<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<DL><p>
+  <DT><H3>资料</H3>
+  <DL><p>
+    <DT><A HREF="https://example.com/书签">书签标题</A>
+  </DL><p>
+</DL><p>`
+	bookmarkPath := filepath.Join(h.dir, "bookmarks.html")
+	if err := os.WriteFile(bookmarkPath, []byte(bookmarks), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.chooseImport(t, func(kind string) string { return bookmarkPath })
+	h.clickFrame(t, "导入书签 HTML…")
+	if !strings.Contains(h.app.DataMessage.Peek(), "已导入") {
+		t.Errorf("书签导入没有结果：%q", h.app.DataMessage.Peek())
+	}
+	if len(h.app.Items) != 2 {
+		t.Fatalf("书签导入后列表为 %v", namesOf(h.app.Items))
+	}
+	found := false
+	for _, item := range h.app.Items {
+		if item.Name == "书签标题" {
+			found = true
+			collections, err := h.app.Library.CollectionsOf(ctx, item.ID)
+			if err != nil || len(collections) != 1 || collections[0].Name != "资料" {
+				t.Errorf("书签文件夹丢失：%+v, %v", collections, err)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("书签标题没有导入：%v", namesOf(h.app.Items))
+	}
+}
+
+// chooseImport answers the import picker from the chosen kind.
+func (h *harness) chooseImport(t *testing.T, answer func(kind string) string) {
+	t.Helper()
+	h.app.ChooseImport = func(kind string) (string, error) { return answer(kind), nil }
 }

@@ -58,6 +58,10 @@ func DefaultQuery() domain.Query { return domain.Query{} }
 // library is open.
 func (a *App) Reload() { a.reload() }
 
+// SelectResource chooses a record in the main window, so another window that
+// opened it can point the main list and inspector at the same record.
+func (a *App) SelectResource(id string) { a.selectResource(id) }
+
 // App is the state the window shows.
 //
 // The plain fields are the model: the page, the navigation, the record shown
@@ -114,10 +118,11 @@ type App struct {
 
 	// Items holds the current page, Chosen the identifier of the selected
 	// record, and Next where a further page starts. The list and the grid
-	// choose the identifier, so a row that moves cannot change what is
-	// selected.
-	Items  []domain.Resource
-	Chosen *ui.Signal[string]
+	// choose into Selected, which holds every chosen record for a batch
+	// action; Chosen is the one the inspector shows.
+	Items    []domain.Resource
+	Chosen   *ui.Signal[string]
+	Selected *ui.Set[string]
 	// More reports that the query has rows after the page shown.
 	More     bool
 	ViewMode *ui.Signal[ViewMode]
@@ -185,6 +190,9 @@ type App struct {
 	// saved is what the running task saved, read when it completes so the
 	// completion message can say whether a duplicate was reused.
 	saved *service.SaveResult
+	// dropped is the drop notice the running task prepared, read when the
+	// task completes, since the generic completion would lose the count.
+	dropped string
 
 	// Form state for the small dialogs. Each draft and open flag is a signal,
 	// so a dialog keeps its caret and its focus while the page behind it is
@@ -207,6 +215,12 @@ type App struct {
 	TagTarget            string
 	AssigningCollections *ui.Signal[bool]
 	AssigningTags        *ui.Signal[bool]
+	// Batch dialogs add tags or collections to every selected record. They
+	// share the tag draft and query with the single-record tag dialog: only
+	// one of the two is open at a time.
+	BatchAssigningTags        *ui.Signal[bool]
+	BatchAssigningCollections *ui.Signal[bool]
+	BatchCollectionDraft      *ui.Signal[[]string]
 	// TagDraft is the tag assignment dialog's selection, and TagQuery the
 	// text still being typed there. Keeping them apart lets a quick pick keep
 	// a name with spaces whole, while an unfinished name is committed by Save
@@ -227,6 +241,14 @@ type App struct {
 	DataMessage   *ui.Signal[string]
 	Maintaining   *ui.Signal[string]
 
+	// The recycle bin asks before anything leaves the library for good:
+	// Purging is the confirmation for one record, EmptyingTrash for all of
+	// them. A plain delete only moves a record to the bin.
+	Purging       *ui.Signal[bool]
+	PurgeTarget   string
+	PurgeName     string
+	EmptyingTrash *ui.Signal[bool]
+
 	// Notice is the outcome of the last task, shown under the search bar.
 	Notice *ui.Signal[string]
 
@@ -238,28 +260,38 @@ type App struct {
 	Live    func() bool
 	Choose  func(kind domain.Type) (string, error)
 	// ChooseBackup picks the backup file a restore reads, and ChooseSave picks
-	// where a backup or an export is written. Both are injected for the same
-	// reason as Choose.
+	// where a backup or an export is written. ChooseImport picks the file an
+	// import reads. All are injected for the same reason as Choose.
 	ChooseBackup func() (string, error)
 	ChooseSave   func(suggested string) (string, error)
+	ChooseImport func(kind string) (string, error)
 
 	// Quick is the quick-capture window's state and OpenQuick summons it.
-	// The two windows share one library, so what either saves is what the
-	// other reads; neither keeps a second copy of a record.
-	Quick     *Quick
-	OpenQuick func()
+	// QuickSearch is the independent search window and OpenSearch summons it.
+	// The windows share one library, so what either saves is what the others
+	// read; none keeps a second copy of a record.
+	Quick       *Quick
+	OpenQuick   func()
+	QuickSearch *QuickSearch
+	OpenSearch  func()
 
-	// ShortcutError and TrayError report why the background entries are
-	// missing, so a failure to register the key or show the icon is visible
-	// rather than a feature that silently does nothing. They are signals
-	// because the app registers them after the window is made.
-	ShortcutError *ui.Signal[error]
-	TrayError     *ui.Signal[error]
+	// ShortcutError, SearchShortcutError and TrayError report why the
+	// background entries are missing, so a failure to register a key or show
+	// the icon is visible rather than a feature that silently does nothing.
+	// They are signals because the app registers them after the window is
+	// made.
+	ShortcutError       *ui.Signal[error]
+	SearchShortcutError *ui.Signal[error]
+	TrayError           *ui.Signal[error]
 
 	// Thumbs keeps decoded grid previews; LoadThumbnail is injected in tests
-	// so a test need not write a real image.
+	// so a test need not write a real image. Icons does the same for the
+	// page icon of a website, fetched from its address when the inspector
+	// shows it.
 	Thumbs        thumbnailCache
 	LoadThumbnail func(path string) (*ui.Bitmap, error)
+	Icons         pageIcons
+	LoadIcon      func(url string) (*ui.Bitmap, error)
 
 	// Context is the window's lifetime; work stops when it is cancelled.
 	Context context.Context
@@ -275,6 +307,7 @@ func (a *App) ensureSignals() {
 	a.Busy = ui.NewSignal(false)
 	a.Keyword = ui.NewSignal("")
 	a.Chosen = ui.NewSignal("")
+	a.Selected = ui.NewSet[string]()
 	a.ViewMode = ui.NewSignal(ViewModeList)
 	a.Searching = ui.NewSignal(false)
 	a.SearchError = ui.NewSignal("")
@@ -293,6 +326,9 @@ func (a *App) ensureSignals() {
 	a.TagName = ui.NewSignal("")
 	a.AssigningCollections = ui.NewSignal(false)
 	a.AssigningTags = ui.NewSignal(false)
+	a.BatchAssigningTags = ui.NewSignal(false)
+	a.BatchAssigningCollections = ui.NewSignal(false)
+	a.BatchCollectionDraft = ui.NewSignalFunc([]string(nil), nil)
 	a.TagDraft = ui.NewSignalFunc([]string(nil), nil)
 	a.TagQuery = ui.NewSignal("")
 	a.MovingCollection = ui.NewSignal(false)
@@ -301,7 +337,10 @@ func (a *App) ensureSignals() {
 	a.Restoring = ui.NewSignal(false)
 	a.DataMessage = ui.NewSignal("")
 	a.Maintaining = ui.NewSignal("")
+	a.Purging = ui.NewSignal(false)
+	a.EmptyingTrash = ui.NewSignal(false)
 	a.ShortcutError = ui.NewSignalFunc[error](nil, nil)
+	a.SearchShortcutError = ui.NewSignalFunc[error](nil, nil)
 	a.TrayError = ui.NewSignalFunc[error](nil, nil)
 	a.open = map[string]*ui.Signal[bool]{}
 	// The first fetch shows the sidebar, which has never been read.
@@ -336,6 +375,7 @@ func tracked[T any](a *App, fn func() []T) func() []T {
 func (a *App) openSignal(key string) *ui.Signal[bool] {
 	if a.open == nil {
 		a.ShortcutError = ui.NewSignalFunc[error](nil, nil)
+		a.SearchShortcutError = ui.NewSignalFunc[error](nil, nil)
 		a.TrayError = ui.NewSignalFunc[error](nil, nil)
 		a.open = map[string]*ui.Signal[bool]{}
 	}
@@ -412,7 +452,13 @@ func (a *App) View() {
 			})
 		})
 		ui.Show(a.bound(func() bool { return a.LoadError == nil && a.Ready }), func() {
-			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			// Dropping files or folders from the system anywhere on the
+			// window saves them as references. The drop target is the whole
+			// window rather than the list, so it works in either view and
+			// over the sidebar too.
+			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).OnFileDrop(func(files []string) {
+				a.dropLocal(files)
+			}).Children(func() {
 				a.sidebar()
 				a.content()
 				a.inspector()
@@ -433,6 +479,10 @@ func (a *App) errorPane() {
 func (a *App) activeKey() string {
 	dimensions := 0
 	key := ""
+	if a.Query.Scope != "" {
+		dimensions++
+		key = "scope:" + string(a.Query.Scope)
+	}
 	if a.Query.Type != "" {
 		dimensions++
 		key = "type:" + string(a.Query.Type)
@@ -626,9 +676,11 @@ func (a *App) tagName(id string) string {
 
 // hasFilters reports whether the query or the text being typed would narrow
 // the list; the button that clears it is shown while any of them is set.
-// It follows the keyword, so the button appears as the user types.
+// It follows the keyword, so the button appears as the user types. A scope is
+// a navigation view rather than a filter, so it is not counted here; it is
+// cleared by the same button, which is why hasFilters includes it.
 func (a *App) hasFilters() bool {
-	return strings.TrimSpace(a.Keyword.Get()) != "" || a.Query.Type != "" || a.Query.CollectionID != "" || a.Query.TagID != ""
+	return strings.TrimSpace(a.Keyword.Get()) != "" || a.Query.Type != "" || a.Query.CollectionID != "" || a.Query.TagID != "" || a.Query.Scope != ""
 }
 
 // filteredPage reports whether the page shown was read for a condition. It
@@ -636,7 +688,7 @@ func (a *App) hasFilters() bool {
 // the text still being typed, so an empty library is not called a search
 // before its result arrives.
 func (a *App) filteredPage() bool {
-	return a.shownKeyword != "" || a.Query.Type != "" || a.Query.CollectionID != "" || a.Query.TagID != ""
+	return a.shownKeyword != "" || a.Query.Type != "" || a.Query.CollectionID != "" || a.Query.TagID != "" || a.Query.Scope != ""
 }
 
 // searchSlow reports whether the running query has taken long enough to say

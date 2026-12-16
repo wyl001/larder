@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 )
@@ -31,7 +32,7 @@ func TestNavigationCountsReadsEveryScope(t *testing.T) {
 	var counts NavigationCounts
 	if err := s.Access(ctx, func(db *Session) error {
 		var err error
-		counts, err = db.NavigationCounts()
+		counts, err = db.NavigationCounts(time.UnixMilli(1_700_000_000_000))
 		return err
 	}); err != nil {
 		t.Fatal(err)

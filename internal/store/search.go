@@ -8,10 +8,15 @@ import (
 
 // SearchResources reads one page of the library matching a query. Every
 // condition narrows the same result: the keyword is a literal substring of
-// the stored search text, the type, collection and tag conditions must all
-// hold, and a collection matches only its direct members. Resources are
-// returned newest first, at most query.PageSize()+1 of them so the caller can
-// tell whether another page exists.
+// the stored search text, the type, collection, tag and scope conditions must
+// all hold, and a collection matches only its direct members. The order is the
+// query's sort, at most query.PageSize()+1 rows, so the caller can tell
+// whether another page exists.
+//
+// A record in the recycle bin is visible only through ScopeTrash. The scope,
+// filters and sort all apply to the same SQL statement, and the cursor carries
+// the sort key of the row it follows, so combining them never repeats or skips
+// a row.
 //
 // The keyword is compared with LIKE, which SQLite folds case-insensitively
 // for ASCII only; the service lowercases both the stored text and the
@@ -20,12 +25,18 @@ import (
 // never a pattern.
 func (s *Session) SearchResources(query domain.Query) ([]domain.Resource, bool, error) {
 	sql := resourceColumns
-	args := make([]any, 0, 5)
-	conditions := make([]string, 0, 5)
+	args := make([]any, 0, 8)
+	conditions := make([]string, 0, 8)
 
 	// Placeholders are the bare '?', which SQLite numbers in the order they
 	// appear, so args are appended in the same order as the conditions and no
 	// counter has to be turned into a number.
+	if query.Scope == domain.ScopeTrash {
+		conditions = append(conditions, `deleted_at IS NOT NULL`)
+	} else {
+		conditions = append(conditions, `deleted_at IS NULL`)
+	}
+
 	keyword := query.Keyword
 	if keyword != "" {
 		// The stored text is already folded, so only the pattern's own
@@ -49,23 +60,29 @@ func (s *Session) SearchResources(query domain.Query) ([]domain.Resource, bool, 
 			WHERE rt.resource_id = resources.id AND rt.tag_id = ?)`)
 		args = append(args, query.TagID)
 	}
-	if after := query.After; after != nil {
-		// The sort key is (created_at DESC, id DESC), so the rows after the
-		// cursor are those strictly older, or at the same time with a smaller
-		// identifier. A row written meanwhile sorts before the cursor and is
-		// therefore not repeated in this page.
-		if after.CreatedAt == 0 || after.ID == "" {
-			return nil, false, domain.ErrInvalidQuery
+	switch query.Scope {
+	case domain.ScopeRecentOpened:
+		conditions = append(conditions, `last_opened_at IS NOT NULL`)
+	case domain.ScopeRecentAdded:
+		if query.Since > 0 {
+			conditions = append(conditions, `created_at >= ?`)
+			args = append(args, query.Since)
 		}
-		conditions = append(conditions, `(created_at < ? OR (created_at = ? AND id < ?))`)
-		// The timestamp appears twice in the condition, so it is bound twice:
-		// bare placeholders have no numbers to share.
-		args = append(args, after.CreatedAt, after.CreatedAt, after.ID)
+	case domain.ScopeMissing:
+		conditions = append(conditions, `status = 'MISSING'`)
+	}
+	if after := query.After; after != nil {
+		condition, cursorArgs, err := cursorCondition(query.Sort, after)
+		if err != nil {
+			return nil, false, err
+		}
+		conditions = append(conditions, condition)
+		args = append(args, cursorArgs...)
 	}
 	if len(conditions) > 0 {
 		sql += " WHERE " + strings.Join(conditions, " AND ")
 	}
-	sql += ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	sql += orderBy(query.Sort) + ` LIMIT ?`
 	args = append(args, int64(query.PageSize()+1))
 
 	rows, err := s.Query(sql, args...)
@@ -85,6 +102,54 @@ func (s *Session) SearchResources(query domain.Query) ([]domain.Resource, bool, 
 		list = list[:query.PageSize()]
 	}
 	return list, more, nil
+}
+
+// orderBy is the statement's sort. Every order ends with the same
+// (created_at DESC, id DESC) tie-break, which is what makes the cursor exact:
+// two rows with the same name or the same opened time still have one defined
+// position.
+func orderBy(sort domain.Sort) string {
+	switch sort {
+	case domain.SortOpened:
+		return ` ORDER BY (last_opened_at IS NULL) ASC, last_opened_at DESC, created_at DESC, id DESC`
+	case domain.SortName:
+		return ` ORDER BY name COLLATE NOCASE ASC, created_at DESC, id DESC`
+	default:
+		return ` ORDER BY created_at DESC, id DESC`
+	}
+}
+
+// cursorCondition is the rows strictly after the cursor in the query's order.
+// The cursor validates against the sort it was made for, so a cursor from one
+// order cannot silently continue another.
+func cursorCondition(sort domain.Sort, after *domain.Cursor) (string, []any, error) {
+	if after == nil || after.CreatedAt == 0 || after.ID == "" {
+		return "", nil, domain.ErrInvalidQuery
+	}
+	switch sort {
+	case domain.SortOpened:
+		if after.OpenedAt == nil {
+			// The cursor row has never been opened; those sort last, so the
+			// next page is the older never-opened rows only.
+			return `(last_opened_at IS NULL AND (created_at < ? OR (created_at = ? AND id < ?)))`,
+				[]any{after.CreatedAt, after.CreatedAt, after.ID}, nil
+		}
+		return `((last_opened_at IS NOT NULL AND (last_opened_at < ? OR (last_opened_at = ? AND (created_at < ? OR (created_at = ? AND id < ?))))) OR last_opened_at IS NULL)`,
+			[]any{*after.OpenedAt, *after.OpenedAt, after.CreatedAt, after.CreatedAt, after.ID}, nil
+	case domain.SortName:
+		if after.Name == "" {
+			return "", nil, domain.ErrInvalidQuery
+		}
+		return `(name COLLATE NOCASE > ? COLLATE NOCASE OR (name COLLATE NOCASE = ? COLLATE NOCASE AND (created_at < ? OR (created_at = ? AND id < ?))))`,
+			[]any{after.Name, after.Name, after.CreatedAt, after.CreatedAt, after.ID}, nil
+	default:
+		// The sort key is (created_at DESC, id DESC), so the rows after the
+		// cursor are those strictly older, or at the same time with a smaller
+		// identifier. A row written meanwhile sorts before the cursor and is
+		// therefore not repeated in this page.
+		return `(created_at < ? OR (created_at = ? AND id < ?))`,
+			[]any{after.CreatedAt, after.CreatedAt, after.ID}, nil
+	}
 }
 
 // escapeLike makes a keyword a literal with LIKE's own escape character.

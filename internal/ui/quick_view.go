@@ -21,7 +21,9 @@ func (q *Quick) View() {
 			q.Hide()
 		}
 	})
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).OnFileDrop(func(files []string) {
+		q.dropFiles(files)
+	}).Children(func() {
 		ui.Row().Style(s.Padding(20, 20, 12, 20), s.Gap(10), s.Align(s.Center)).Children(func() {
 			brandMark()
 			ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {

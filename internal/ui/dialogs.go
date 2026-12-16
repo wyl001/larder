@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -32,7 +33,39 @@ func (a *App) dialogs() {
 	a.tagDialog()
 	a.assignDialog()
 	a.tagDialogForResource()
+	a.batchTagDialog()
+	a.batchCollectionDialog()
 	a.moveCollectionDialog()
+	a.purgeAlert()
+	a.emptyTrashAlert()
+}
+
+// purgeAlert is the explicit confirmation before one record leaves the library
+// for good. Escape and Cancel both leave it in the recycle bin.
+func (a *App) purgeAlert() {
+	message := "这条收藏将从收藏库中永久删除，不能撤销。"
+	if a.PurgeName != "" {
+		message = "「" + a.PurgeName + "」将从收藏库中永久删除，不能撤销。"
+	}
+	message += "\n\n原始文件不会被删除或修改。"
+	ui.AlertDialog(a.Purging, "永久删除这条收藏？", message,
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{Label: "永久删除", Destructive: true, OnClick: func() {
+			a.purge()
+		}},
+	)
+}
+
+// emptyTrashAlert is the explicit confirmation before the whole recycle bin
+// is emptied.
+func (a *App) emptyTrashAlert() {
+	message := "回收站中的收藏将被永久删除，不能撤销。原始文件不会被删除或修改。"
+	ui.AlertDialog(a.EmptyingTrash, "清空回收站？", message,
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{Label: "清空", Destructive: true, OnClick: func() {
+			a.emptyTrash()
+		}},
+	)
 }
 
 func (a *App) urlDialog() {
@@ -509,4 +542,86 @@ func (a *App) moveCollectionTo(parentID string) {
 			a.MovingCollection.Set(false)
 		}
 	}
+}
+
+// batchTagDialog adds tags to every selected record. It uses the same token
+// field and quick picks as the single-record dialog, but its Save writes the
+// whole selection and never removes a tag a record already had.
+func (a *App) batchTagDialog() {
+	ui.Dialog(a.BatchAssigningTags, func(panel ui.Element) {
+		panel.Label("批量分配标签")
+		ui.Column().Style(s.Of(dialogStackStyle, s.Width(420))).Children(func() {
+			ui.Text("批量分配标签").Style(dialogTitleStyle)
+			ui.Text(a.bound(func() string {
+				return fmt.Sprintf("将添加到已选的 %d 条收藏，不会移除它们已有的标签。", a.Selected.Len())
+			})).Style(dialogBodyStyle)
+			field := ui.TokenField(a.TagDraft, a.bound(a.tagSuggestions)).
+				Placeholder("输入新标签，回车添加").Query(a.TagQuery)
+			field.Label("批量标签")
+			field.AutoFocus()
+			a.quickTagPicks()
+			ui.Row().Style(dialogRowStyle).Children(func() {
+				ui.Button("取消").OnClick(func() {
+					a.BatchAssigningTags.Set(false)
+				})
+				ui.PrimaryButton("保存").OnClick(func() {
+					a.saveBatchTags()
+				})
+			})
+		})
+	})
+}
+
+// batchCollectionDialog adds collections to every selected record.
+func (a *App) batchCollectionDialog() {
+	ui.Dialog(a.BatchAssigningCollections, func(panel ui.Element) {
+		panel.Label("批量分配集合")
+		ui.Column().Style(s.Of(dialogStackStyle, s.Width(420))).Children(func() {
+			ui.Text("批量分配集合").Style(dialogTitleStyle)
+			ui.Text(a.bound(func() string {
+				return fmt.Sprintf("将把所选集合加入已选的 %d 条收藏，不会移除它们已有的集合。", a.Selected.Len())
+			})).Style(dialogBodyStyle)
+			flat := flattenCollections(a.Collections, nil)
+			ui.Show(func() bool { return len(flat) == 0 }, func() {
+				ui.Text("还没有集合，先在左侧新建一个").Style(dialogBodyStyle)
+			})
+			ui.ScrollView().Style(s.MaxHeight(220)).Children(func() {
+				ui.Column().Style(s.Gap(2)).Children(func() {
+					for _, collection := range flat {
+						collection := collection
+						selected := func() bool { return a.batchCollectionSelected(collection.ID) }
+						b := ui.ButtonBase().Style(dynamicAttr(func() s.Attr {
+							base := s.Of(s.Padding(7, 10), s.Radius(8), s.Width(s.Fill), s.Gap(8), s.Align(s.Center))
+							if selected() {
+								return s.Of(base, s.Background(palette.AccentSoft), s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.45)))
+							}
+							return s.Of(base, s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+						}))
+						b.Label(collection.Name)
+						b.Children(func() {
+							ui.Show(selected, func() {
+								ui.Icon(icon("check")).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Accent))
+							})
+							ui.Text(collection.Name).Style(s.FontSize(12), s.NoWrap(true))
+						})
+						b.OnClick(func() { a.toggleBatchCollection(collection.ID) })
+					}
+				})
+			})
+			ui.Row().Style(dialogRowStyle).Children(func() {
+				ui.Button("取消").OnClick(func() {
+					a.BatchAssigningCollections.Set(false)
+				})
+				ui.PrimaryButton("保存").OnClick(func() {
+					a.saveBatchCollections()
+				})
+			})
+		})
+	})
+}
+
+// batchCollectionSelected follows the batch collection draft while the dialog
+// is open, so a row shows its chosen state as the user toggles it.
+func (a *App) batchCollectionSelected(id string) bool {
+	return slices.Contains(a.BatchCollectionDraft.Get(), id)
 }

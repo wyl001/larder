@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/wyl001/larder/internal/domain"
@@ -196,8 +197,17 @@ func (q *Quick) save() {
 	q.Busy.Set(true)
 	q.Message.Set("")
 	ctx := q.context()
+	// A link uses SaveWebsite: the page title and icon are read when the
+	// site answers, and a site that does not answer saves the address as
+	// before without blocking.
 	go func() {
-		result, err := library.Save(ctx, draft)
+		var result service.SaveResult
+		var err error
+		if draft.Type == domain.TypeURL || draft.Type == domain.TypeGitRepo {
+			result, err = library.SaveWebsite(ctx, draft)
+		} else {
+			result, err = library.Save(ctx, draft)
+		}
 		if err == nil {
 			// SetResourceCollections and SetResourceTags replace the whole
 			// set, but requirement 01 says a second save of the same
@@ -354,4 +364,27 @@ func addTags(ctx context.Context, library *service.Library, resourceID string, c
 	}
 	_, err = library.SetResourceTags(ctx, resourceID, merged)
 	return err
+}
+
+// dropFiles takes files or folders dragged from the system into the quick
+// window: the first one becomes the chosen path and the form switches to its
+// kind (folder or file), so "保存" is one click away. The window stays open
+// until the user saves or cancels, as after choosing from the dialog.
+func (q *Quick) dropFiles(paths []string) {
+	q.ensureSignals()
+	if q.Busy.Peek() {
+		return
+	}
+	drafts := service.DropDrafts(paths)
+	if len(drafts) == 0 {
+		return
+	}
+	first := drafts[0]
+	q.Draft.Type.Set(first.Type)
+	q.Draft.Path.Set(first.Path)
+	if len(drafts) > 1 {
+		q.Message.Set(fmt.Sprintf("已填入第 1 项，其余 %d 项请保存后再次拖入", len(drafts)-1))
+		return
+	}
+	q.Message.Set("")
 }

@@ -87,13 +87,18 @@ type Resource struct {
 	URI string
 	// Path is the readable local path for display; it is empty for web
 	// resources. List and Get fill it from URI.
-	Path        string
-	Note        string
-	Status      Status
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	OpenedAt    *time.Time
-	CheckedAt   *time.Time
+	Path      string
+	Note      string
+	Status    Status
+	CreatedAt time.Time
+	UpdatedAt time.Time
+	OpenedAt  *time.Time
+	CheckedAt *time.Time
+	// DeletedAt is when the record was moved to the recycle bin; nil means
+	// it is an ordinary record. A deleted record keeps its place, note,
+	// collections and tags so restoring it brings all of them back; the
+	// original file was never touched either way.
+	DeletedAt   *time.Time
 	Collections []string
 	Tags        []string
 }

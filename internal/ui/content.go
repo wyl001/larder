@@ -60,6 +60,9 @@ func (a *App) content() {
 		ui.Show(a.bound(a.hasFilters), func() {
 			a.activeFilters()
 		})
+		ui.Show(a.bound(a.hasSelection), func() {
+			a.selectionBar()
+		})
 		a.feedback()
 		ui.Box().Style(s.Grow(1)).Children(func() {
 			a.contentBody()
@@ -76,13 +79,21 @@ func (a *App) content() {
 
 func (a *App) pageTitle() string {
 	switch {
+	case a.Query.Scope == domain.ScopeRecentOpened && a.Query.Type == "" && a.Query.CollectionID == "" && a.Query.TagID == "":
+		return "最近访问"
+	case a.Query.Scope == domain.ScopeRecentAdded && a.Query.Type == "" && a.Query.CollectionID == "" && a.Query.TagID == "":
+		return "最近收藏"
+	case a.Query.Scope == domain.ScopeMissing && a.Query.Type == "" && a.Query.CollectionID == "" && a.Query.TagID == "":
+		return "失效文件"
+	case a.Query.Scope == domain.ScopeTrash && a.Query.Type == "" && a.Query.CollectionID == "" && a.Query.TagID == "":
+		return "回收站"
 	case a.Query.Type != "" && a.Query.CollectionID == "" && a.Query.TagID == "":
 		return a.Query.Type.String()
 	case a.Query.CollectionID != "" && a.Query.Type == "" && a.Query.TagID == "":
 		return a.collectionName(a.Query.CollectionID)
 	case a.Query.TagID != "" && a.Query.Type == "" && a.Query.CollectionID == "":
 		return "#" + a.tagName(a.Query.TagID)
-	case a.Query.Type != "" || a.Query.CollectionID != "" || a.Query.TagID != "":
+	case a.Query.Type != "" || a.Query.CollectionID != "" || a.Query.TagID != "" || a.Query.Scope != "":
 		return "筛选结果"
 	case strings.TrimSpace(a.Keyword.Get()) != "":
 		return "搜索结果"
@@ -129,9 +140,16 @@ func (a *App) contentHeader() {
 			b.OnClick(func() { a.toggleInspector() })
 		})
 		a.viewToggle()
-		a.addButton()
+		a.sortButton()
+		a.headerAction()
 		more := iconButton("ellipsis", "更多操作")
 		more.PopoverMenuButton(func(m *ui.Menu) {
+			if a.Query.Scope == domain.ScopeTrash {
+				m.Item("清空回收站…").Danger().Disabled(a.Busy.Peek()).OnClick(func() {
+					a.askEmptyTrash()
+				})
+				m.Separator()
+			}
 			m.Item("数据管理…").Disabled(a.Busy.Peek() || a.Maintaining.Peek() != "").OnClick(func() {
 				a.DataMessage.Set("")
 				a.ManagingData.Set(true)
@@ -144,6 +162,38 @@ func (a *App) contentHeader() {
 				a.reload()
 			})
 		})
+	})
+}
+
+// headerAction is the single high-emphasis action of the header. In the
+// recycle bin, adding a record would save it out of sight, so the action is
+// emptying the bin instead; everywhere else it is the add menu.
+func (a *App) headerAction() {
+	ui.Dynamic(func() {
+		if a.bound(func() domain.Scope { return a.Query.Scope })() == domain.ScopeTrash {
+			empty := secondaryAction("清空回收站", "trash-2")
+			empty.OnClick(func() { a.askEmptyTrash() })
+			return
+		}
+		a.addButton()
+	})
+}
+
+// sortButton shows and changes the list order. The order is part of the query,
+// so changing it reads the first page of the same filters in the new order.
+func (a *App) sortButton() {
+	b := ui.Button("").Style(
+		s.Padding(6, 10), s.Radius(8), s.Gap(6), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+	)
+	b.Label(a.bound(func() string { return "排序：" + a.sortLabel() }))
+	b.Children(func() {
+		ui.Icon(icon("sliders-horizontal")).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+		ui.Text(a.bound(func() string { return a.sortLabel() })).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	})
+	b.PopoverMenuButton(func(m *ui.Menu) {
+		m.Item("按添加时间").OnClick(func() { a.chooseSort(domain.SortAdded) })
+		m.Item("按最近访问").OnClick(func() { a.chooseSort(domain.SortOpened) })
+		m.Item("按名称").OnClick(func() { a.chooseSort(domain.SortName) })
 	})
 }
 
@@ -331,6 +381,36 @@ func (a *App) activeFilters() {
 	})
 }
 
+// hasSelection follows the batch selection. One chosen record needs no bar:
+// its actions live in the inspector and the context menu, and a bar over a
+// single row would only push the list down. The bar appears once the
+// selection is a batch.
+func (a *App) hasSelection() bool {
+	a.ensureSignals()
+	return a.Selected.Len() > 1
+}
+
+// selectionBar is the batch action bar: it appears while several records (or
+// one) are chosen, names the count, and offers the operations that apply to
+// the whole selection.
+func (a *App) selectionBar() {
+	ui.Row().Style(s.Padding(0, 24, 6, 24), s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+		ui.Text(a.bound(func() string {
+			return fmt.Sprintf("已选择 %d 项", a.Selected.Len())
+		})).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+		tags := secondaryAction("分配标签…", "tag")
+		tags.OnClick(func() { a.openBatchTags() })
+		collections := secondaryAction("分配集合…", "library")
+		collections.OnClick(func() { a.openBatchCollections() })
+		refresh := secondaryAction("刷新状态", "refresh-cw")
+		refresh.OnClick(func() { a.batchRefresh() })
+		remove := secondaryAction("移入回收站", "trash-2")
+		remove.Style(s.TextColor(s.Palette.Danger))
+		remove.OnClick(func() { a.batchRemove() })
+		ui.Button("清除选择").OnClick(func() { a.selectResource("") })
+	})
+}
+
 func (a *App) feedback() {
 	ui.Show(a.bound(func() bool { return a.Notice.Get() != "" }), func() {
 		a.statusBar(a.Notice, a.bound(func() bool { return false }), func() { a.Notice.Set("") })
@@ -372,11 +452,19 @@ func (a *App) contentBody() {
 		return a.Searching.Get() && len(a.Items) == 0 && (a.searchSlow() || !a.shownPage)
 	})
 	empty := a.bound(func() bool { return !loading() && len(a.Items) == 0 })
-	filtered := a.bound(func() bool { return empty() && a.shownPage && a.filteredPage() })
-	library := a.bound(func() bool { return empty() && !filtered() })
+	scopeEmpty := a.bound(func() bool {
+		return empty() && a.shownPage && a.Query.Scope != "" &&
+			strings.TrimSpace(a.Keyword.Get()) == "" &&
+			a.Query.Type == "" && a.Query.CollectionID == "" && a.Query.TagID == ""
+	})
+	filtered := a.bound(func() bool { return empty() && !scopeEmpty() && a.shownPage && a.filteredPage() })
+	library := a.bound(func() bool { return empty() && !scopeEmpty() && !filtered() })
 	rows := a.bound(func() bool { return !loading() && !empty() })
 	ui.Show(loading, func() {
 		a.loadingRows()
+	})
+	ui.Show(scopeEmpty, func() {
+		a.emptyScope()
 	})
 	ui.Show(filtered, func() {
 		a.emptyResult()
@@ -427,6 +515,61 @@ func (a *App) emptyResult() {
 	})
 }
 
+// emptyScope names a common view that holds nothing, with the action that
+// makes it useful: the recycle bin says how deletion works, the missing view
+// says a record is checked on demand rather than by scanning the disk.
+func (a *App) emptyScope() {
+	iconName := a.bound(func() string {
+		switch a.Query.Scope {
+		case domain.ScopeMissing:
+			return "alert-triangle"
+		case domain.ScopeTrash:
+			return "trash-2"
+		case domain.ScopeRecentOpened:
+			return "zap"
+		default:
+			return "plus"
+		}
+	})
+	title := a.bound(func() string {
+		switch a.Query.Scope {
+		case domain.ScopeRecentOpened:
+			return "还没有访问记录"
+		case domain.ScopeRecentAdded:
+			return "最近 30 天没有新增收藏"
+		case domain.ScopeMissing:
+			return "没有失效文件"
+		case domain.ScopeTrash:
+			return "回收站是空的"
+		default:
+			return "这里还没有内容"
+		}
+	})
+	hint := a.bound(func() string {
+		switch a.Query.Scope {
+		case domain.ScopeRecentOpened:
+			return "打开一个收藏后，它会出现在这里。"
+		case domain.ScopeRecentAdded:
+			return "新收藏的资源会出现在这里。"
+		case domain.ScopeMissing:
+			return "收藏不会被自动扫描；在详情里刷新状态，失效的记录会集中到这里。"
+		case domain.ScopeTrash:
+			return "删除的收藏会先进入回收站，可以恢复；原始文件不会被改动。"
+		default:
+			return "换个视图或清除筛选后再看。"
+		}
+	})
+	ui.Column().Style(emptyStateStyle).Children(func() {
+		ui.Box().Style(s.Width(54), s.Height(54), s.Radius(16), s.Background(palette.Chip), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Dynamic(func() {
+				ui.Icon(icon(iconName())).Style(s.Width(24), s.Height(24), s.TextColor(s.Palette.TextMuted))
+			})
+		})
+		ui.Text(title).Style(s.FontSize(18), s.FontWeight(s.Semibold))
+		ui.Text(hint).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	})
+}
+
 func (a *App) loadingRows() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20, 24), s.Gap(8)).Children(func() {
 		for range 3 {
@@ -442,7 +585,9 @@ func (a *App) loadingRows() {
 }
 
 func (a *App) listView() {
+	a.ensureSignals()
 	a.followChosen()
+	a.followSelection()
 	list := ui.List(
 		tracked(a, func() []domain.Resource { return a.Items }),
 		func(item domain.Resource) string { return item.ID },
@@ -453,7 +598,7 @@ func (a *App) listView() {
 		RowHeight(54).
 		RowLabel(func(item domain.Resource) string { return item.Name }).
 		Label("资源列表").
-		Select(a.Chosen).
+		SelectMany(a.Selected).
 		MenuKeepsSelection().
 		OnActivate(func(item domain.Resource) { a.openResource(item.ID) })
 }
@@ -464,7 +609,7 @@ func (a *App) listRow(item domain.Resource, r ui.ListRow) {
 	// the press, not from the menu's build, because a menu's build runs while
 	// the view is being made, where a signal must not be written.
 	r.Element().
-		OnMenuPress(func(ui.Point) { a.selectResource(item.ID) }).
+		OnMenuPress(func(ui.Point) { a.selectForMenu(item.ID) }).
 		ContextMenu(func(m *ui.Menu) {
 			a.resourceMenu(m, item)
 		})
@@ -513,7 +658,9 @@ func typeLabel(typ domain.Type, color func() s.Color) {
 }
 
 func (a *App) gridView() {
+	a.ensureSignals()
 	a.followChosen()
+	a.followSelection()
 	grid := ui.GridView(
 		tracked(a, func() []domain.Resource { return a.Items }),
 		func(item domain.Resource) string { return item.ID },
@@ -523,7 +670,7 @@ func (a *App) gridView() {
 		CellSize(205, 218).
 		ItemLabel(func(item domain.Resource) string { return item.Name }).
 		Label("资源网格").
-		Select(a.Chosen).
+		SelectMany(a.Selected).
 		MenuKeepsSelection().
 		OnActivate(func(item domain.Resource) { a.openResource(item.ID) })
 }
@@ -536,7 +683,7 @@ func (a *App) gridCard(item domain.Resource, r ui.ListRow) {
 		s.When(func() bool { return r.Selected() }, s.BorderWidth(2), s.BorderColor(s.Palette.Accent))))
 	// A right click chooses the card the menu then acts on, as a list row
 	// does: OnMenuPress runs before the menu is made, as a handler.
-	el.OnMenuPress(func(ui.Point) { a.selectResource(item.ID) })
+	el.OnMenuPress(func(ui.Point) { a.selectForMenu(item.ID) })
 	el.ContextMenu(func(m *ui.Menu) {
 		a.resourceMenu(m, item)
 	})
@@ -581,6 +728,28 @@ func (a *App) gridCard(item domain.Resource, r ui.ListRow) {
 // resourceMenu is the one quick-action menu shared by list rows and grid
 // cards. Its closures capture the clicked record, not the current detail.
 func (a *App) resourceMenu(m *ui.Menu, item domain.Resource) {
+	// A record in the recycle bin offers only what applies to it: bringing it
+	// back, or the explicit confirmation that removes it for good.
+	if item.DeletedAt != nil {
+		m.Item("恢复").OnClick(func() {
+			a.restoreResource(item.ID)
+		})
+		m.Separator()
+		m.Item("永久删除…").Danger().OnClick(func() {
+			a.confirmPurge(item.ID, item.Name)
+		})
+		return
+	}
+	// A right click on one of several chosen rows acts on the whole
+	// selection, as the batch bar does.
+	if a.Selected != nil && a.Selected.PeekHas(item.ID) && a.Selected.PeekLen() > 1 {
+		m.Item("分配标签…").OnClick(func() { a.openBatchTags() })
+		m.Item("分配集合…").OnClick(func() { a.openBatchCollections() })
+		m.Item("刷新状态").OnClick(func() { a.batchRefresh() })
+		m.Separator()
+		m.Item("移入回收站").Danger().OnClick(func() { a.batchRemove() })
+		return
+	}
 	// The record is brought into the selection by the press that opened the
 	// menu, so the inspector already matches what the items act on.
 	m.Item("打开").OnClick(func() {

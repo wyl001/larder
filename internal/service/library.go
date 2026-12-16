@@ -77,6 +77,13 @@ var ErrNothingToOpen = errors.New("没有可打开的资源")
 // reference. A duplicate keeps the original title and note: the user
 // confirmed that saving an existing reference must not overwrite them.
 func (l *Library) Save(ctx context.Context, draft Draft) (SaveResult, error) {
+	return l.saveWithMetadata(ctx, draft, "{}")
+}
+
+// saveWithMetadata is Save with the stored metadata already decided. A local
+// resource keeps the file description Save records; a web resource uses what
+// the caller learned about the page.
+func (l *Library) saveWithMetadata(ctx context.Context, draft Draft, metadata string) (SaveResult, error) {
 	reference, err := resolve(draft)
 	if err != nil {
 		return SaveResult{}, err
@@ -92,6 +99,9 @@ func (l *Library) Save(ctx context.Context, draft Draft) (SaveResult, error) {
 		// The time is taken inside the callback: a task that waited for the
 		// gate must not write a time older than one already stored.
 		now := l.now()
+		if metadata == "" || metadata == "{}" {
+			metadata = metadataJSON(reference, draft.Type, now)
+		}
 		candidate := store.NewResource{
 			Resource: domain.Resource{
 				ID:        l.newID(),
@@ -106,7 +116,7 @@ func (l *Library) Save(ctx context.Context, draft Draft) (SaveResult, error) {
 			},
 			ReferenceKey:   reference.key,
 			SourcePlatform: reference.platform,
-			Metadata:       metadataJSON(reference, draft.Type, now),
+			Metadata:       metadata,
 			SearchText:     searchText(name, reference, note),
 		}
 		existing, found, err := session.FindByReference(reference.key)
@@ -114,6 +124,15 @@ func (l *Library) Save(ctx context.Context, draft Draft) (SaveResult, error) {
 			return err
 		}
 		if found {
+			if existing.DeletedAt != nil {
+				// The same reference is in the recycle bin. Saving it again
+				// means the user wants it back, so it is restored rather than
+				// duplicated; the record keeps its original name and note.
+				if err := session.RestoreResource(existing.ID); err != nil {
+					return err
+				}
+				existing.DeletedAt = nil
+			}
 			result = SaveResult{Resource: existing, Created: false}
 			return nil
 		}
@@ -127,6 +146,12 @@ func (l *Library) Save(ctx context.Context, draft Draft) (SaveResult, error) {
 					return err
 				}
 				if found {
+					if existing.DeletedAt != nil {
+						if err := session.RestoreResource(existing.ID); err != nil {
+							return err
+						}
+						existing.DeletedAt = nil
+					}
 					result = SaveResult{Resource: existing, Created: false}
 					return nil
 				}
@@ -167,12 +192,39 @@ func (l *Library) Edit(ctx context.Context, id, name, note string) (domain.Resou
 	return updated, err
 }
 
-// Delete removes a saved reference. It never deletes, moves or recycles the
-// file itself; the user confirmed that rule.
+// Delete moves a saved reference to the recycle bin. It never deletes, moves
+// or recycles the file itself; the user confirmed that rule. The record keeps
+// its note, collections and tags, so Restore brings all of them back.
 func (l *Library) Delete(ctx context.Context, id string) error {
 	return l.database.Access(ctx, func(session *store.Session) error {
-		return session.DeleteResource(id)
+		return session.DeleteResource(id, l.now())
 	})
+}
+
+// RestoreDeleted takes a record out of the recycle bin.
+func (l *Library) RestoreDeleted(ctx context.Context, id string) error {
+	return l.database.Access(ctx, func(session *store.Session) error {
+		return session.RestoreResource(id)
+	})
+}
+
+// Purge permanently removes one record that is already in the recycle bin.
+func (l *Library) Purge(ctx context.Context, id string) error {
+	return l.database.Access(ctx, func(session *store.Session) error {
+		return session.PurgeResource(id)
+	})
+}
+
+// EmptyTrash permanently removes every record in the recycle bin and reports
+// how many were removed.
+func (l *Library) EmptyTrash(ctx context.Context) (int, error) {
+	var removed int
+	err := l.database.Access(ctx, func(session *store.Session) error {
+		var err error
+		removed, err = session.PurgeDeleted()
+		return err
+	})
+	return removed, err
 }
 
 // Relocate points an existing record at a new local path. The record keeps

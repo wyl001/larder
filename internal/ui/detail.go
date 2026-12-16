@@ -48,17 +48,44 @@ func (a *App) inspectorBody(detail *domain.Resource) {
 	ui.Row().Style(inspectorHeadStyle).Children(func() {
 		typeTile(detail.Type, 30)
 		ui.Text(detail.Type.String()).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
-		edit := iconButton("pencil", "编辑")
-		edit.OnClick(func() { a.editResource(*detail) })
+		if detail.DeletedAt == nil {
+			edit := iconButton("pencil", "编辑")
+			edit.OnClick(func() { a.editResource(*detail) })
+		}
 		collapse := iconButton("panel-right", "折叠")
 		collapse.OnClick(func() { a.toggleInspector() })
 	})
 	ui.ScrollView().Style(s.Grow(1), s.Padding(0, 16, 16, 16)).Children(func() {
+		if detail.DeletedAt != nil {
+			ui.Column().Style(warningBoxStyle).Children(func() {
+				ui.Row().Style(s.Gap(6)).Children(func() {
+					ui.Icon(icon("trash-2")).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.Warning))
+					ui.Text("这条收藏在回收站中，原始文件未被改动。").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+				})
+				ui.Row().Style(s.Gap(6)).Children(func() {
+					ui.Button("恢复").OnClick(func() { a.restoreResource(detail.ID) })
+					ui.Button("永久删除…").OnClick(func() { a.confirmPurge(detail.ID, detail.Name) })
+				})
+			})
+		}
 		ui.Text(detail.Name).Style(detailTitleStyle)
 		ui.Text(detail.Type.String()).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 		location := detail.Path
 		if location == "" {
 			location = detail.URI
+		}
+		// A website whose page icon was fetched when the inspector first
+		// showed it: a dynamic binding follows that record's icon revision,
+		// so a late-arriving icon draws in its tile without rebuilding the
+		// panel. The fetch never blocks the panel.
+		if detail.Type == domain.TypeURL {
+			ui.Dynamic(func() {
+				sig := a.iconSignal(detail.ID)
+				sig.Get()
+				if icon := a.ensureIcon(detail); icon != nil {
+					ui.Image(icon).Fit(ui.Contain).Style(s.Height(44), s.Width(s.Fill))
+				}
+			})
 		}
 		ui.Column().Style(detailCardStyle).Children(func() {
 			loc := ui.Text(location).Style(detailPathStyle)

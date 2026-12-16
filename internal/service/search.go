@@ -32,6 +32,9 @@ func (l *Library) SearchWithNavigation(ctx context.Context, query domain.Query, 
 
 func (l *Library) search(ctx context.Context, query domain.Query, withNavigation bool) (domain.Page, Navigation, error) {
 	query.Keyword = foldKeyword(query.Keyword)
+	if query.Scope == domain.ScopeRecentAdded && query.Since == 0 {
+		query.Since = l.now().Add(-domain.RecentWindow).UTC().UnixMilli()
+	}
 	var page domain.Page
 	var navigation Navigation
 	err := l.database.Access(ctx, func(session *store.Session) error {
@@ -41,11 +44,11 @@ func (l *Library) search(ctx context.Context, query domain.Query, withNavigation
 		}
 		page.Resources, page.More = list, more
 		if more && len(list) > 0 {
-			last := domain.CursorOf(list[len(list)-1])
+			last := domain.CursorFor(list[len(list)-1], query.Sort)
 			page.Next = &last
 		}
 		if withNavigation {
-			navigation, err = navigationOf(session)
+			navigation, err = navigationOf(session, l.now())
 		}
 		return err
 	})

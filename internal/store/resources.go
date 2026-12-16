@@ -32,7 +32,7 @@ func nowMillis(t time.Time) int64 { return t.UTC().UnixMilli() }
 func fromMillis(v int64) time.Time { return time.UnixMilli(v).UTC() }
 
 const resourceColumns = `SELECT id, type, name, uri, description, status, created_at, updated_at,
-	last_opened_at, last_checked_at FROM resources`
+	last_opened_at, last_checked_at, deleted_at FROM resources`
 
 // FindByReference returns the resource whose reference key matches, if any.
 func (s *Session) FindByReference(key string) (domain.Resource, bool, error) {
@@ -60,8 +60,8 @@ func (s *Session) Get(id string) (domain.Resource, error) {
 }
 
 func decodeResource(values []any) (domain.Resource, error) {
-	if len(values) != 10 {
-		return domain.Resource{}, fmt.Errorf("资源行有 %d 列，预期 10 列", len(values))
+	if len(values) != 11 {
+		return domain.Resource{}, fmt.Errorf("资源行有 %d 列，预期 11 列", len(values))
 	}
 	text := func(i int) string {
 		switch v := values[i].(type) {
@@ -107,6 +107,10 @@ func decodeResource(values []any) (domain.Resource, error) {
 	if err != nil {
 		return domain.Resource{}, err
 	}
+	deleted, err := optional(10)
+	if err != nil {
+		return domain.Resource{}, err
+	}
 	return domain.Resource{
 		ID:        text(0),
 		Type:      domain.Type(text(1)),
@@ -118,6 +122,7 @@ func decodeResource(values []any) (domain.Resource, error) {
 		UpdatedAt: fromMillis(updated),
 		OpenedAt:  opened,
 		CheckedAt: checked,
+		DeletedAt: deleted,
 	}, nil
 }
 
@@ -195,6 +200,23 @@ func (s *Session) Relocate(id, expectedURI, uri, referenceKey, sourcePlatform, s
 	return nil
 }
 
+// ResourceMetadata returns the stored metadata JSON of one resource. It is
+// read for the page title and icon saved with a website; the row's own
+// identity stays the reference key.
+func (s *Session) ResourceMetadata(id string) (string, error) {
+	rows, err := s.Query(`SELECT metadata FROM resources WHERE id = ?1`, id)
+	if err != nil {
+		return "", err
+	}
+	if len(rows.Values) == 0 {
+		return "", domain.ErrNotFound
+	}
+	if len(rows.Values[0]) != 1 {
+		return "", fmt.Errorf("元数据行有 %d 列，预期 1 列", len(rows.Values[0]))
+	}
+	return asString(rows.Values[0][0]), nil
+}
+
 // MarkOpened records that the user asked the system to open the resource.
 // It does not change the edit version: opening is not an edit.
 func (s *Session) MarkOpened(id string, at time.Time) error {
@@ -208,10 +230,20 @@ func (s *Session) MarkOpened(id string, at time.Time) error {
 	return nil
 }
 
-// DeleteResource removes the record and its associations. It never touches
-// the file the record referred to.
-func (s *Session) DeleteResource(id string) error {
-	result, err := s.Execute(`DELETE FROM resources WHERE id = ?1`, id)
+// SetResourceTimes writes the optional timestamps an import carries. They are
+// separate from InsertResource because opening and checking are not edits: a
+// record restored or imported with its history keeps the edit version the
+// export described.
+func (s *Session) SetResourceTimes(id string, openedAt, checkedAt *time.Time) error {
+	var opened, checked any
+	if openedAt != nil {
+		opened = nowMillis(*openedAt)
+	}
+	if checkedAt != nil {
+		checked = nowMillis(*checkedAt)
+	}
+	result, err := s.Execute(`UPDATE resources SET last_opened_at = ?2, last_checked_at = ?3 WHERE id = ?1`,
+		id, opened, checked)
 	if err != nil {
 		return err
 	}
@@ -219,6 +251,58 @@ func (s *Session) DeleteResource(id string) error {
 		return domain.ErrNotFound
 	}
 	return nil
+}
+
+// DeleteResource moves the record to the recycle bin: it keeps its row, its
+// note, its collections and its tags so RestoreResource can bring all of them
+// back. It never touches the file the record referred to.
+func (s *Session) DeleteResource(id string, deleted time.Time) error {
+	result, err := s.Execute(`UPDATE resources SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL`,
+		id, nowMillis(deleted))
+	if err != nil {
+		return err
+	}
+	if result.Changes == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+// RestoreResource takes a record out of the recycle bin. Its identity and
+// everything the user wrote are unchanged.
+func (s *Session) RestoreResource(id string) error {
+	result, err := s.Execute(`UPDATE resources SET deleted_at = NULL WHERE id = ?1 AND deleted_at IS NOT NULL`, id)
+	if err != nil {
+		return err
+	}
+	if result.Changes == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+// PurgeResource removes one trashed record and its associations for good. It
+// refuses a record that is not in the recycle bin, so the permanent delete can
+// only follow an explicit move to the bin.
+func (s *Session) PurgeResource(id string) error {
+	result, err := s.Execute(`DELETE FROM resources WHERE id = ?1 AND deleted_at IS NOT NULL`, id)
+	if err != nil {
+		return err
+	}
+	if result.Changes == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+// PurgeDeleted empties the recycle bin and reports how many records it
+// removed. The associations follow the rows through the foreign keys.
+func (s *Session) PurgeDeleted() (int, error) {
+	result, err := s.Execute(`DELETE FROM resources WHERE deleted_at IS NOT NULL`)
+	if err != nil {
+		return 0, err
+	}
+	return int(result.Changes), nil
 }
 
 func isUniqueViolation(err error) bool {
