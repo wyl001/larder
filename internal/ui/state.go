@@ -120,6 +120,13 @@ func (a *App) toggleViewMode(mode ViewMode) {
 		return
 	}
 	a.ViewMode.Set(mode)
+	if mode == ViewModeList {
+		// Grid previews are not drawn in the list; releasing them lets a
+		// window kept in list mode hold no thumbnail pixels. Returning to the
+		// grid decodes the visible cards again.
+		a.Thumbs.reset()
+		a.thumbs = nil
+	}
 	a.saveUIPreferences()
 }
 

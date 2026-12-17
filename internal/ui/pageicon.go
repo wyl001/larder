@@ -27,6 +27,7 @@ type pageIcons struct {
 type pageIconEntry struct {
 	state  thumbnailState
 	bitmap *ui.Bitmap
+	usedAt time.Time
 	// sig is the per-record revision a binding follows: a decoded icon bumps
 	// only its own record, as a decoded grid preview does.
 	sig *ui.Signal[uint64]
@@ -35,7 +36,15 @@ type pageIconEntry struct {
 const (
 	iconMaxBytes = 1 << 20
 	iconTimeout  = 3 * time.Second
+	// iconLimit bounds the decoded page icons kept after the inspector moved
+	// to other records; browsing many websites must not keep every icon (and
+	// its signal) forever.
+	iconLimit = 64
 )
+
+// iconClient is shared so icon requests reuse connections instead of each
+// loading a client of its own.
+var iconClient = &http.Client{Timeout: iconTimeout}
 
 // iconSignal is the revision a detail panel follows for one record's page
 // icon. It is looked up while the view is built, so it is made there when
@@ -46,10 +55,34 @@ func (a *App) iconSignal(id string) *ui.Signal[uint64] {
 	}
 	entry, ok := a.Icons.entries[id]
 	if !ok {
-		entry = &pageIconEntry{sig: ui.NewSignal[uint64](0)}
+		entry = &pageIconEntry{sig: ui.NewSignal[uint64](0), usedAt: time.Now()}
 		a.Icons.entries[id] = entry
+		a.Icons.evict(id)
+	} else {
+		entry.usedAt = time.Now()
 	}
 	return entry.sig
+}
+
+// evict forgets the least recently shown icons while the cache holds more
+// than iconLimit, skipping the entry on screen and those still loading.
+func (c *pageIcons) evict(keep string) {
+	for len(c.entries) > iconLimit {
+		var oldestID string
+		var oldest time.Time
+		for id, entry := range c.entries {
+			if id == keep || entry.state == thumbLoading {
+				continue
+			}
+			if oldestID == "" || entry.usedAt.Before(oldest) {
+				oldestID, oldest = id, entry.usedAt
+			}
+		}
+		if oldestID == "" {
+			return
+		}
+		delete(c.entries, oldestID)
+	}
 }
 
 // ensureIcon returns the decoded page icon of a web record once it is ready
@@ -65,6 +98,7 @@ func (a *App) ensureIcon(detail *domain.Resource) *ui.Bitmap {
 		// panel was never built for this record there is nothing to show.
 		return nil
 	}
+	entry.usedAt = time.Now()
 	switch entry.state {
 	case thumbReady:
 		return entry.bitmap
@@ -91,6 +125,11 @@ func (a *App) ensureIcon(detail *domain.Resource) *ui.Bitmap {
 			if !a.Alive() {
 				return
 			}
+			if a.Icons.entries[id] != entry {
+				// The entry was evicted while its icon was loading; dropping
+				// the result keeps the cache bounded.
+				return
+			}
 			if err != nil || bitmap == nil {
 				entry.state = thumbFailed
 				entry.bitmap = nil
@@ -98,7 +137,9 @@ func (a *App) ensureIcon(detail *domain.Resource) *ui.Bitmap {
 				entry.state = thumbReady
 				entry.bitmap = bitmap
 			}
+			entry.usedAt = time.Now()
 			entry.sig.Update(func(n uint64) uint64 { return n + 1 })
+			a.Icons.evict(id)
 		})
 	}()
 	return nil
@@ -119,8 +160,7 @@ func (a *App) loadIcon(url string) (*ui.Bitmap, error) {
 	if a.LoadIcon != nil {
 		return a.LoadIcon(url)
 	}
-	client := &http.Client{Timeout: iconTimeout}
-	response, err := client.Get(url)
+	response, err := iconClient.Get(url)
 	if err != nil {
 		return nil, err
 	}

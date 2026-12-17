@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -84,7 +85,7 @@ func parsePageMeta(body []byte, base string) PageMeta {
 	var icons []string
 	inTitle := false
 	current := ""
-	tokenizer := html.NewTokenizer(strings.NewReader(string(body)))
+	tokenizer := html.NewTokenizer(bytes.NewReader(body))
 	for {
 		switch tokenizer.Next() {
 		case html.ErrorToken:

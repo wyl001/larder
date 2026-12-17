@@ -34,6 +34,11 @@ func (a *App) inspector() {
 	ui.Show(a.bound(func() bool { return a.Detail != nil && a.InspectorOpen.Get() }), func() {
 		ui.Column().Style(inspectorStyle).Children(func() {
 			ui.Dynamic(func() {
+				// Detail, DetailCollections and DetailTags are plain model
+				// fields: they change with a publish of Rev. Reading it here
+				// makes the panel follow another chosen record or an edit,
+				// since the Show around it stays true while both are non-nil.
+				a.Rev.Get()
 				detail := a.Detail
 				if detail == nil {
 					return
