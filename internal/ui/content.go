@@ -12,7 +12,8 @@ import (
 )
 
 // Shared styles of the work area, decoded once: a page of a thousand rows
-// costs what one of ten costs.
+// costs what one of ten costs. searchFieldStyle keeps the insets SearchField
+// reserves for its magnifier and clear button.
 var (
 	contentStyle     = s.Of(s.Grow(1), s.Height(s.Fill), s.Background(s.Palette.Background))
 	headerStyle      = s.Of(s.Height(72), s.Padding(20, 24), s.Gap(16), s.Align(s.Center))
@@ -20,7 +21,7 @@ var (
 	subtitleStyle    = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 	searchBarStyle   = s.Of(s.Padding(4, 24), s.Gap(8))
 	searchFieldStyle = s.Of(
-		s.Padding(7, 11), s.Radius(9), s.Background(s.Palette.Surface),
+		s.Padding(7, 28), s.Radius(9), s.Background(s.Palette.Surface),
 		s.BorderWidth(1), s.Grow(1), s.MaxWidth(560),
 	)
 	viewToggleStyle      = s.Of(s.Padding(2), s.Radius(9), s.Background(palette.Chip), s.Gap(1))
@@ -247,8 +248,8 @@ func (a *App) searchBar() {
 	})
 	ui.Row().Style(searchBarStyle).Children(func() {
 		search := ui.SearchField(a.Keyword).
-			Placeholder("搜索名称、路径、网址或备注").Label("搜索收藏").
-			Tooltip("按 " + searchHint() + " 聚焦搜索").Style(searchFieldStyle)
+			Placeholder("筛选当前列表：名称、路径、网址或备注").Label("搜索收藏").
+			Tooltip("在当前视图中筛选 · 按 " + searchHint() + " 聚焦").Style(searchFieldStyle)
 		search.Ref(&a.Search)
 		ui.Spacer()
 		filter := ui.Button("").Label("筛选").Style(

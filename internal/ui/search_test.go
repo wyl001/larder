@@ -10,8 +10,24 @@ import (
 	"github.com/wyl001/larder/internal/service"
 	"github.com/wyl001/larder/internal/store"
 
+	gostyle "github.com/egoist/mygo/style"
 	goui "github.com/egoist/mygo/ui"
 )
+
+// TestSearchFieldReservesSpaceForIconAndClearButton guards the padding that
+// keeps the placeholder clear of the magnifier and typed text clear of the
+// clear button.
+func TestSearchFieldReservesSpaceForIconAndClearButton(t *testing.T) {
+	pad := gostyle.Resolve(searchFieldStyle).Padding()
+	// The magnifier sits at Left(8) and is 14 wide; the clear button sits at
+	// Right(6) and is 16 wide.
+	if pad.Left < 28 {
+		t.Errorf("搜索框左内边距为 %.0f，小于图标与文字所需 28，占位文字会与放大镜重叠", pad.Left)
+	}
+	if pad.Right < 26 {
+		t.Errorf("搜索框右内边距为 %.0f，小于清除按钮所需 26，输入文字会与清除按钮重叠", pad.Right)
+	}
+}
 
 // hasTextContaining reports whether any text node contains want.
 func hasTextContaining(texts []string, want string) bool {

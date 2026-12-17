@@ -283,13 +283,13 @@ func (q *QuickSearch) View() {
 			brandMark()
 			ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {
 				ui.Text("快速搜索").Style(s.FontSize(18), s.FontWeight(s.Semibold))
-				ui.Text("输入即搜，↑↓ 选择，回车打开。").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+				ui.Text("搜索全部资源并直接打开；不影响主窗口的筛选与排序。").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 			})
 			ui.Text(searchShortcutHint()).Style(s.FontSize(10), s.TextColor(palette.TextFaint))
 		})
 		ui.Row().Style(s.Padding(4, 20, 10, 20)).Children(func() {
 			field := ui.SearchField(q.Keyword).
-				Placeholder("搜索名称、路径、网址或备注")
+				Placeholder("搜索全部资源：名称、路径、网址或备注")
 			field.Ref(&q.Field)
 			field.OnSubmit(func() { q.activate() })
 			// Escape in the field would otherwise only clear the text; in
@@ -356,7 +356,7 @@ func (q *QuickSearch) resultsView() {
 			ui.Icon(icon("search")).Style(s.Width(24), s.Height(24), s.TextColor(palette.TextFaint))
 			ui.Text(q.bound(func() string {
 				if strings.TrimSpace(q.Keyword.Get()) == "" {
-					return "输入关键词开始搜索"
+					return "输入关键词，搜索全部资源"
 				}
 				if q.Message.Get() != "" {
 					return "搜索没有结果"
