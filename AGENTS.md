@@ -39,6 +39,8 @@
   and `Show`/`For`/`Dynamic` for changing structure. For plain model fields, follow
   `bound`/`tracked` and `bump()` (`Rev`). Do SQLite and blocking picker work off the UI thread;
   publish through `App.Post`/`Window.Update` and discard results for dead windows or superseded requests.
+  `newHarness` cleanup fails tests when a view body reads an untracked signal, view/effect code writes
+  a signal, or an effect never reads one. User-facing UI text and errors are Chinese; match that.
   For MyGo API details, find the pinned source via `go list -m -f '{{.Dir}}' github.com/egoist/mygo`
   and start with its `ui/doc.go`.
 - `Store.Access` and `Store.Maintain` serialize whole operations on one SQLite connection. Keep
