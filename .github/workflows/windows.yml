@@ -42,7 +42,8 @@ jobs:
           $version = (Get-Content mygo.json -Raw | ConvertFrom-Json).version
           $zip = "build/larder-$version-windows-amd64.zip"
           if (Test-Path $zip) { Remove-Item $zip }
-          Compress-Archive -Path "build/windows-amd64/*" -DestinationPath $zip
+          $files = Get-ChildItem "build/windows-amd64" -File | Where-Object { $_.Name -notlike "*-setup-*.exe" }
+          Compress-Archive -Path $files.FullName -DestinationPath $zip -CompressionLevel Optimal
 
       - name: Verify artifacts
         shell: pwsh
