@@ -1,9 +1,10 @@
 name: Windows
 
-# Build the Windows executable and NSIS installer on a Windows runner. The
-# macOS packaging script only verifies macOS bundles, so this job verifies the
-# Windows artifacts separately whenever a release tag is pushed or the
-# workflow is started by hand.
+# Build the Windows executable, portable archive and NSIS installer on a
+# Windows runner. The macOS packaging script only verifies macOS bundles, so
+# this job verifies the Windows artifacts separately whenever a release tag is
+# pushed or the workflow is started by hand. A tag push also attaches the
+# installer and portable archive to that tag's GitHub Release.
 
 on:
   workflow_dispatch:
@@ -11,7 +12,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -35,19 +36,48 @@ jobs:
       - name: Build Windows package
         run: go tool mygo build -platform windows/amd64 -o build
 
+      - name: Create portable archive
+        shell: pwsh
+        run: |
+          $version = (Get-Content mygo.json -Raw | ConvertFrom-Json).version
+          $zip = "build/larder-$version-windows-amd64.zip"
+          if (Test-Path $zip) { Remove-Item $zip }
+          Compress-Archive -Path "build/windows-amd64/*" -DestinationPath $zip
+
       - name: Verify artifacts
         shell: pwsh
         run: |
           $dir = "build/windows-amd64"
           $exe = Join-Path $dir "Larder.exe"
           $installer = Get-ChildItem $dir -Filter "*-setup-*-amd64.exe" | Select-Object -First 1
+          $zip = Get-ChildItem "build" -Filter "larder-*-windows-amd64.zip" | Select-Object -First 1
           if (-not (Test-Path $exe)) { throw "Missing $exe" }
           if (-not $installer) { throw "Missing Windows installer in $dir" }
+          if (-not $zip) { throw "Missing portable Windows archive in build" }
           Get-ChildItem $dir | Format-Table Name, Length
+          Get-Item $zip | Format-Table Name, Length
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: larder-windows-amd64
-          path: build/windows-amd64/
+          path: |
+            build/windows-amd64/
+            build/larder-*-windows-amd64.zip
           if-no-files-found: error
+
+      - name: Upload to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $repo = "${{ github.repository }}"
+          $tag = "${{ github.ref_name }}"
+          $installer = (Get-ChildItem "build/windows-amd64" -Filter "*-setup-*-amd64.exe" | Select-Object -First 1).FullName
+          $zip = (Get-ChildItem "build" -Filter "larder-*-windows-amd64.zip" | Select-Object -First 1).FullName
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo $repo --verify-tag --title "Larder $tag" --generate-notes
+          }
+          gh release upload $tag --repo $repo $installer $zip --clobber
