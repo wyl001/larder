@@ -97,7 +97,8 @@ func productTheme(dark bool, prefs ...ui.Preferences) *ui.Theme {
 // step with the desktop's accessibility settings. It is one effect, so the
 // theme is installed before the first element is made and again when the
 // preferences change.
-func installProductTheme(c *ui.Context) {
+func installProductTheme() {
+	c := ui.Current()
 	ui.Effect(func() {
 		prefs := c.Preferences()
 		c.SetThemes(productTheme(false, prefs), productTheme(true, prefs))

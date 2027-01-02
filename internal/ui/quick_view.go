@@ -14,8 +14,8 @@ import (
 // without touching what is being typed.
 func (q *Quick) View() {
 	q.ensureSignals()
-	c := ui.Current()
-	installProductTheme(c)
+
+	installProductTheme()
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		if !q.Busy.Peek() && q.Hide != nil {
 			q.Hide()

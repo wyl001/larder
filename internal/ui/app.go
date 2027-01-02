@@ -433,7 +433,7 @@ func (a *App) Alive() bool {
 func (a *App) View() {
 	a.ensureSignals()
 	c := ui.Current()
-	installProductTheme(c)
+	installProductTheme()
 	a.ensureUIState()
 	// The window's clock and its timer, taken once: a query may start from a
 	// handler, a posted task or startup, and every one of them reads the same

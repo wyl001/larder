@@ -268,7 +268,7 @@ func (q *QuickSearch) activate() {
 func (q *QuickSearch) View() {
 	q.ensureSignals()
 	c := ui.Current()
-	installProductTheme(c)
+	installProductTheme()
 	q.now, q.after = c.Now, c.After
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		if q.Hide != nil {
