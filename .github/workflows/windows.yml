@@ -1,0 +1,53 @@
+name: Windows
+
+# Build the Windows executable and NSIS installer on a Windows runner. The
+# macOS packaging script only verifies macOS bundles, so this job verifies the
+# Windows artifacts separately whenever a release tag is pushed or the
+# workflow is started by hand.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download modules
+        run: go mod download
+
+      - name: Vet
+        run: |
+          go vet ./...
+          go tool mygo vet .
+
+      - name: Build Windows package
+        run: go tool mygo build -platform windows/amd64 -o build
+
+      - name: Verify artifacts
+        shell: pwsh
+        run: |
+          $dir = "build/windows-amd64"
+          $exe = Join-Path $dir "Larder.exe"
+          $installer = Get-ChildItem $dir -Filter "*-setup-*-amd64.exe" | Select-Object -First 1
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          if (-not $installer) { throw "Missing Windows installer in $dir" }
+          Get-ChildItem $dir | Format-Table Name, Length
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: larder-windows-amd64
+          path: build/windows-amd64/
+          if-no-files-found: error
