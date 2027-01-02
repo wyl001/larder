@@ -8,13 +8,15 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   check:
-    runs-on: macos-14
+    # macos-14 images were retired on 2026-11-02; macos-15 is the closest supported image.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
